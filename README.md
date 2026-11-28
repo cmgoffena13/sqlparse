@@ -52,5 +52,5 @@ SQLParse is a SQLMesh project indexer that gives agents fast, accurate, and comp
 | `uninstall` | Remove the sqlparse MCP server, skill, and indexes. |
 | `update` | Replace the binary with the latest release (`--version` optional) and update the skill. |
 | `mcp` | Start the MCP server (used by MCP host). |
-| `reload` | Drop the index and reprocess the SQLMesh project. |
+| `init` | Fully index the workspace. |
 | `profile` | Full-index with phase timings (`--out` optional). |

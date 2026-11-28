@@ -64,15 +64,15 @@ def make_parser() -> argparse.ArgumentParser:
         default=Path.cwd(),
         help="SQLMesh project root to index (default: current directory)",
     )
-    reload_parser = subparsers.add_parser(
-        "reload",
-        help="Drop the index and reprocess the SQLMesh project",
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Fully index the workspace",
     )
-    reload_parser.add_argument(
+    init_parser.add_argument(
         "--cwd",
         type=Path,
         default=Path.cwd(),
-        help="SQLMesh project root to index (default: current directory)",
+        help="SQLMesh project root to initialize (default: current directory)",
     )
     profile_parser = subparsers.add_parser(
         "profile",

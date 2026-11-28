@@ -20,11 +20,12 @@ def test_bare_sqlparse_prints_help(
     assert help_banner() in out
     assert "usage:" in out
     assert "mcp" in out
-    assert "reload" in out
+    assert "init" in out
     assert "profile" in out
     assert "install" in out
     assert "uninstall" in out
     assert "cleanup" not in out
+    assert "reload" not in out
     assert "sync" not in out
 
 
@@ -92,7 +93,20 @@ def test_hidden_sync_writes_the_skill(
     assert f"Synced skill → {skill.parent}" in capsys.readouterr().out
 
 
-def test_reload_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.db import ProjectDB
+
+    monkeypatch.setattr(sys, "argv", ["sqlparse", "init", "--cwd", str(FIXTURE_PROJECT)])
+    assert main() == 0
+    db = ProjectDB(FIXTURE_PROJECT)
+    try:
+        count = db.fetch("SELECT COUNT(*) AS file_count FROM files")[0]["file_count"]
+    finally:
+        db.close()
+        assert count == 14
+
+
+def test_reload_alias_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     from src.db import ProjectDB
 
     monkeypatch.setattr(sys, "argv", ["sqlparse", "reload", "--cwd", str(FIXTURE_PROJECT)])
@@ -105,24 +119,24 @@ def test_reload_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
         assert count == 14
 
 
-def test_reload_missing_directory_exits_one(
+def test_init_missing_directory_exits_one(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
     missing = tmp_path / "no-such-dir"
-    monkeypatch.setattr(sys, "argv", ["sqlparse", "reload", "--cwd", str(missing)])
+    monkeypatch.setattr(sys, "argv", ["sqlparse", "init", "--cwd", str(missing)])
     assert main() == 1
     assert "Not a directory" in capsys.readouterr().err
 
 
-def test_reload_outside_git_repo_exits_one(
+def test_init_outside_git_repo_exits_one(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
     shutil.rmtree(tmp_path / ".git")
-    monkeypatch.setattr(sys, "argv", ["sqlparse", "reload", "--cwd", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["sqlparse", "init", "--cwd", str(tmp_path)])
     assert main() == 1
     assert "not a git repository" in capsys.readouterr().err
 
@@ -160,7 +174,7 @@ def test_mcp_startup_removes_an_orphan_index(
 
     project = tmp_path / "proj"
     shutil.copytree(FIXTURE_PROJECT, project)
-    monkeypatch.setattr(sys, "argv", ["sqlparse", "reload", "--cwd", str(project)])
+    monkeypatch.setattr(sys, "argv", ["sqlparse", "init", "--cwd", str(project)])
     assert main() == 0
     index_path = db_path_for_index_root(project.resolve())
     assert index_path.is_file()

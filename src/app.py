@@ -27,7 +27,7 @@ def _require_indexable_root(path: Path) -> Path | None:
     return root
 
 
-def _run_reload(root: Path) -> int:
+def _run_init(root: Path) -> int:
     from src.db import ProjectDB
     from src.processor import ProjectProcessor
 
@@ -60,6 +60,8 @@ def main() -> int:
 
         sync_skill()
         return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "reload":
+        sys.argv[1] = "init"
     args = build_arg_parser()
     if args.info:
         cli_path = Path(sys.argv[0]).resolve()
@@ -69,11 +71,11 @@ def main() -> int:
     if args.version:
         print(f"sqlparse version: {get_version()}")
         return 0
-    if args.command == "reload":
+    if args.command == "init":
         root = _require_indexable_root(args.cwd)
         if root is None:
             return 1
-        return _run_reload(root)
+        return _run_init(root)
     if args.command == "profile":
         from src.cli.profile import run_profile
 

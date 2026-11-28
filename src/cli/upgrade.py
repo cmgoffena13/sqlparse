@@ -122,7 +122,7 @@ def upgrade(version: str | None = None) -> int:
                                 continue
                             print(f"Reloading index for {root}")
                             subprocess.run(  # noqa: S603
-                                [str(exe), "reload", "--cwd", str(root)],
+                                [str(exe), "init", "--cwd", str(root)],
                                 check=False,
                             )
                     result = 0

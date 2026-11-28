@@ -94,7 +94,7 @@ def test_upgrade_minor_reloads_each_linked_index(
     assert upgrade_mod.upgrade() == 0
     assert commands == [
         [str(exe.resolve()), "sync"],
-        [str(exe.resolve()), "reload", "--cwd", str(workspace.resolve())],
+        [str(exe.resolve()), "init", "--cwd", str(workspace.resolve())],
     ]
 
 
