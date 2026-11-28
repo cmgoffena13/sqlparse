@@ -17,8 +17,8 @@ def test_get_queries_snapshot_includes_line_spans(tmp_path: Path) -> None:
             VALUES (1, NULL, '.', '.', 0);
             INSERT INTO files (
                 id, directory_id, name, path, normalized_path, language, content_hash,
-                mtime_ns, size_bytes, line_count, is_test, is_config
-            ) VALUES (1, 1, 'm.sql', 'm.sql', 'm.sql', 'sql', 'h', 0, 0, 1, 0, 0);
+                mtime_ns, size_bytes, line_count, is_test, is_config, is_seed
+            ) VALUES (1, 1, 'm.sql', 'm.sql', 'm.sql', 'sql', 'h', 0, 0, 1, 0, 0, 0);
             INSERT INTO projects (id, name) VALUES (1, 'p');
             INSERT INTO project_gateways (
                 id, project_id, name, catalog_name, dialect, is_default, snapshot_hash

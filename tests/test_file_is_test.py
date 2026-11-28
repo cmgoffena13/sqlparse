@@ -1,4 +1,4 @@
-from src.processor import file_path_is_config, file_path_is_test
+from src.processor_utils import file_path_is_config, file_path_is_seed, file_path_is_test
 
 
 def test_file_path_is_test_rules() -> None:
@@ -19,3 +19,12 @@ def test_file_path_is_config_rules() -> None:
     assert not file_path_is_config("external_models.yaml")
     assert not file_path_is_config("models/orders.sql")
     assert not file_path_is_config("Config.yaml")
+
+
+def test_file_path_is_seed_rules() -> None:
+    assert file_path_is_seed("seeds/raw_seed.csv")
+    assert file_path_is_seed("seeds/data.tsv")
+    assert file_path_is_seed("nested/seeds/values.txt")
+    assert not file_path_is_seed("models/raw_seed.sql")
+    assert not file_path_is_seed("models/seeds.sql")
+    assert not file_path_is_seed("config.yaml")

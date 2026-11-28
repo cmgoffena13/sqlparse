@@ -434,6 +434,26 @@ class ProjectDB:
             paths = [str(row["path"]) for row in rows]
         return paths
 
+    def model_paths_for_seed_files(self, relative_paths: list[str]) -> list[str]:
+        paths: list[str] = []
+        if relative_paths:
+            placeholders = ",".join(["?"] * len(relative_paths))
+            rows = self.fetch(
+                f"""
+                SELECT DISTINCT model_files.path AS path
+                FROM models
+                INNER JOIN files AS seed_files
+                    ON seed_files.id = models.seed_file_id
+                INNER JOIN files AS model_files
+                    ON model_files.id = models.file_id
+                WHERE seed_files.path IN ({placeholders})
+                ORDER BY model_files.path
+                """,  # noqa: S608
+                tuple(relative_paths),
+            )
+            paths = [str(row["path"]) for row in rows]
+        return paths
+
     def delete_model_macros(self, model_macros: dict[str, ModelMacroSnapshot]) -> None:
         rows = [
             (row["macro_name"], row["model_id"], row["query_id"])
@@ -703,11 +723,12 @@ class ProjectDB:
                 """
                 INSERT OR REPLACE INTO files (
                     id, directory_id, name, path, normalized_path, language,
-                    content_hash, mtime_ns, size_bytes, line_count, is_test, is_config
+                    content_hash, mtime_ns, size_bytes, line_count, is_test, is_config,
+                    is_seed
                 ) VALUES (
                     :id, :directory_id, :name, :path, :normalized_path, :language,
                     :content_hash, :mtime_ns, :size_bytes, :line_count, :is_test,
-                    :is_config
+                    :is_config, :is_seed
                 )
                 """,
                 batches["files"],
@@ -738,12 +759,12 @@ class ProjectDB:
                 INSERT OR REPLACE INTO models (
                     id, file_id, gateway_id, dialect, schema_name, qualified_name, kind,
                     is_blueprint, time_column, grain, config_start_line, config_end_line,
-                    description, snapshot_hash, data_hash, metadata_hash,
+                    description, seed_file_id, snapshot_hash, data_hash, metadata_hash,
                     direct_dependencies_count, direct_dependents_count
                 ) VALUES (
                     :id, :file_id, :gateway_id, :dialect, :schema_name, :qualified_name, :kind,
                     :is_blueprint, :time_column, :grain, :config_start_line, :config_end_line,
-                    :description, :snapshot_hash, :data_hash, :metadata_hash,
+                    :description, :seed_file_id, :snapshot_hash, :data_hash, :metadata_hash,
                     :direct_dependencies_count, :direct_dependents_count
                 )
                 """,

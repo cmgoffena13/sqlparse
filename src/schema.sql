@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS files (
     id                  INTEGER NOT NULL PRIMARY KEY,
     directory_id        INTEGER REFERENCES directories(id),
     name                TEXT NOT NULL,
-    path                TEXT UNIQUE NOT NULL,
+    path                TEXT NOT NULL,
     normalized_path     TEXT NOT NULL,
     language            TEXT,
     content_hash        TEXT NOT NULL,
@@ -47,8 +47,10 @@ CREATE TABLE IF NOT EXISTS files (
     size_bytes          INTEGER NOT NULL,
     line_count          INTEGER NOT NULL DEFAULT 0,
     is_test             BOOLEAN NOT NULL,
-    is_config           BOOLEAN NOT NULL
+    is_config           BOOLEAN NOT NULL,
+    is_seed             BOOLEAN NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS files_path ON files (path);
 
 CREATE TABLE IF NOT EXISTS models (
     id                  INTEGER NOT NULL PRIMARY KEY,
@@ -64,6 +66,7 @@ CREATE TABLE IF NOT EXISTS models (
     config_start_line   INTEGER NOT NULL,
     config_end_line     INTEGER NOT NULL,
     description         TEXT NULL,
+    seed_file_id        INTEGER REFERENCES files(id),
     snapshot_hash       TEXT NOT NULL,
     data_hash           TEXT NOT NULL,
     metadata_hash       TEXT NOT NULL,

@@ -272,7 +272,7 @@ def test_processor_indexes_files_and_directories() -> None:
             for row in db.fetch(
                 "SELECT id, file_id, gateway_id, dialect, schema_name, qualified_name, kind, "
                 "time_column, grain, config_start_line, config_end_line, description, "
-                "snapshot_hash, data_hash, metadata_hash FROM models"
+                "seed_file_id, snapshot_hash, data_hash, metadata_hash FROM models"
             )
         }
         first_columns = {
@@ -365,7 +365,7 @@ def test_processor_indexes_files_and_directories() -> None:
             for row in db.fetch(
                 "SELECT id, file_id, gateway_id, dialect, schema_name, qualified_name, kind, "
                 "time_column, grain, config_start_line, config_end_line, description, "
-                "snapshot_hash, data_hash, metadata_hash FROM models"
+                "seed_file_id, snapshot_hash, data_hash, metadata_hash FROM models"
             )
         }
         second_columns = {
@@ -442,16 +442,18 @@ def test_processor_indexes_files_and_directories() -> None:
         }
         directories = sorted(str(row["path"]) for row in db.fetch("SELECT path FROM directories"))
         config = db.fetch(
-            "SELECT directory_id, language, normalized_path, is_test, is_config "
+            "SELECT directory_id, language, normalized_path, is_test, is_config, is_seed "
             "FROM files WHERE path = ?",
             ("config.yaml",),
         )[0]
         waiter = db.fetch(
-            "SELECT id, language, normalized_path, is_test, is_config FROM files WHERE path = ?",
+            "SELECT id, language, normalized_path, is_test, is_config, is_seed "
+            "FROM files WHERE path = ?",
             ("models/waiters.py",),
         )[0]
         customer = db.fetch(
-            "SELECT id, language, normalized_path, is_test, is_config FROM files WHERE path = ?",
+            "SELECT id, language, normalized_path, is_test, is_config, is_seed "
+            "FROM files WHERE path = ?",
             ("models/customers.sql",),
         )[0]
         orders = db.fetch(
@@ -462,12 +464,16 @@ def test_processor_indexes_files_and_directories() -> None:
             "SELECT id FROM files WHERE path = ?",
             ("models/raw_seed.sql",),
         )[0]
+        seed_file = db.fetch(
+            "SELECT id, is_test, is_config, is_seed FROM files WHERE path = ?",
+            ("seeds/raw_seed.csv",),
+        )[0]
         external = db.fetch(
-            "SELECT id, is_test, is_config FROM files WHERE path = ?",
+            "SELECT id, is_test, is_config, is_seed FROM files WHERE path = ?",
             ("external_models.yaml",),
         )[0]
         test_orders = db.fetch(
-            "SELECT id, is_test, is_config FROM files WHERE path = ?",
+            "SELECT id, is_test, is_config, is_seed FROM files WHERE path = ?",
             ("tests/test_orders.yaml",),
         )[0]
         jinja_macro_file = db.fetch(
@@ -492,18 +498,26 @@ def test_processor_indexes_files_and_directories() -> None:
     assert config["normalized_path"] == "config"
     assert config["is_test"] == 0
     assert config["is_config"] == 1
+    assert config["is_seed"] == 0
     assert waiter["language"] == "python"
     assert waiter["normalized_path"] == "models.waiters"
     assert waiter["is_test"] == 0
     assert waiter["is_config"] == 0
+    assert waiter["is_seed"] == 0
     assert customer["language"] == "sql"
     assert customer["normalized_path"] == "models/customers"
     assert customer["is_test"] == 0
     assert customer["is_config"] == 0
+    assert customer["is_seed"] == 0
+    assert seed_file["is_test"] == 0
+    assert seed_file["is_config"] == 0
+    assert seed_file["is_seed"] == 1
     assert external["is_test"] == 0
     assert external["is_config"] == 0
+    assert external["is_seed"] == 0
     assert test_orders["is_test"] == 1
     assert test_orders["is_config"] == 0
+    assert test_orders["is_seed"] == 0
     assert file_count == 15
     assert set(first_projects) == {"sushi"}
     assert set(first_gateways) == {"local"}
@@ -553,6 +567,8 @@ def test_processor_indexes_files_and_directories() -> None:
     assert first_models[WAITERS_FQN]["config_end_line"] == 10
     assert first_models[RAW_SEED_FQN]["kind"] == "SEED"
     assert first_models[RAW_SEED_FQN]["file_id"] == raw_seed["id"]
+    assert first_models[RAW_SEED_FQN]["seed_file_id"] == seed_file["id"]
+    assert first_models[CUSTOMERS_FQN]["seed_file_id"] is None
     assert first_models[RAW_SEED_FQN]["config_start_line"] == 1
     assert first_models[RAW_SEED_FQN]["config_end_line"] == 6
     assert first_models[RAW_CUSTOMERS_FQN]["kind"] == "EXTERNAL"

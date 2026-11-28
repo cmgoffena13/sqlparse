@@ -15,36 +15,17 @@ from src.parse import context_reload
 from src.parse.model_utils import clear_model_file_cache
 from src.parse.parse_utils import project_cwd
 from src.parse.sqlmesh_parser import SQLMeshParser
+from src.processor_utils import (
+    file_path_is_config,
+    file_path_is_seed,
+    file_path_is_test,
+    join_rel,
+)
+from src.processor_utils import (
+    language as language_for_extension,
+)
 
 T = TypeVar("T")
-
-
-def _language(file_extension: str) -> str | None:
-    languages = {
-        ".py": "python",
-        ".yml": "yaml",
-        ".yaml": "yaml",
-        ".sql": "sql",
-    }
-    return languages.get(file_extension)
-
-
-def file_path_is_test(relative_path: str) -> bool:
-    parts = relative_path.split("/")
-    name = parts[-1]
-    return (
-        "tests" in parts
-        or (name.startswith("test_") and name.endswith((".yaml", ".yml")))
-        or name.endswith(("_test.yaml", "_test.yml"))
-    )
-
-
-def file_path_is_config(relative_path: str) -> bool:
-    return relative_path.split("/")[-1] in ("config.yml", "config.yaml", "config.py")
-
-
-def _join_rel(dir_rel: str, name: str) -> str:
-    return name if not dir_rel else f"{dir_rel}/{name}"
 
 
 class ProjectProcessor:
@@ -66,7 +47,7 @@ class ProjectProcessor:
 
     def _process_directories(self, directory_names: list[str], dir_rel: str) -> None:
         for directory_name in directory_names:
-            directory_relative_path = _join_rel(dir_rel, directory_name)
+            directory_relative_path = join_rel(dir_rel, directory_name)
             if directory_relative_path in self.directories_snapshot:
                 self.directories_snapshot[directory_relative_path]["seen"] = True
                 continue
@@ -112,7 +93,7 @@ class ProjectProcessor:
         return posix
 
     def _process_file(self, file_name: str, directory_path: str, dir_rel: str, full: bool) -> None:
-        file_relative_path = _join_rel(dir_rel, file_name)
+        file_relative_path = join_rel(dir_rel, file_name)
         file_abs = f"{directory_path}{os.sep}{file_name}"
         try:
             file_stat = os.lstat(file_abs)
@@ -161,20 +142,21 @@ class ProjectProcessor:
             self.files_skipped += 1
             return
 
-        language = _language(file_extension)
+        file_language = language_for_extension(file_extension)
         file_row: dict[str, object] = {
             "id": file_id,
             "directory_id": directory_id,
             "name": file_name,
             "path": file_relative_path,
-            "normalized_path": self._normalize_path(file_relative_path, language),
-            "language": language,
+            "normalized_path": self._normalize_path(file_relative_path, file_language),
+            "language": file_language,
             "content_hash": file_hash,
             "mtime_ns": mtime_ns,
             "size_bytes": size_bytes,
             "line_count": line_count,
             "is_test": file_path_is_test(file_relative_path),
             "is_config": file_path_is_config(file_relative_path),
+            "is_seed": file_path_is_seed(file_relative_path),
         }
         if (
             not existed
@@ -253,7 +235,7 @@ class ProjectProcessor:
                 directory
                 for directory in directory_names
                 if not relative_path_is_ignored(
-                    _join_rel(dir_rel, directory),
+                    join_rel(dir_rel, directory),
                     is_directory=True,
                     spec=self._index_ignore_spec,
                 )
@@ -262,7 +244,7 @@ class ProjectProcessor:
                 file
                 for file in file_names
                 if not relative_path_is_ignored(
-                    _join_rel(dir_rel, file),
+                    join_rel(dir_rel, file),
                     is_directory=False,
                     spec=self._index_ignore_spec,
                 )

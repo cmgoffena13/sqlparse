@@ -46,9 +46,9 @@ def _seed(root: Path, paths: dict[str, str]) -> None:
             """
             INSERT INTO files (
                 id, name, path, normalized_path, language, content_hash,
-                mtime_ns, size_bytes, line_count, is_test, is_config
+                mtime_ns, size_bytes, line_count, is_test, is_config, is_seed
             )
-            VALUES (?, ?, ?, ?, 'sql', 'hash', 0, 1, 1, 0, 0)
+            VALUES (?, ?, ?, ?, 'sql', 'hash', 0, 1, 1, 0, 0, 0)
             """,
             (file_id, Path(path).name, path, path),
         )

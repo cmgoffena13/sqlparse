@@ -1,7 +1,9 @@
 from pathlib import Path
+from typing import cast
 
 from sqlmesh.core.context import Context
-from sqlmesh.core.model import Model
+from sqlmesh.core.model import Model, SeedModel
+from sqlmesh.core.model.kind import ModelKindName
 
 from src.assigner import GlobalIDAssigner
 from src.cli.progress import ProgressBar
@@ -511,6 +513,11 @@ class SQLMeshParser:
             time_column = model_time_column(model)
             grain = model_grain(model)
             file_id = self._file_id(Path(str(model._path)), files_snapshot)
+            seed_file_id = (
+                self._file_id(cast(SeedModel, model).seed_path, files_snapshot)
+                if model.kind.name == ModelKindName.SEED
+                else None
+            )
             project_name = self._project_name_for_model(model)
             gateway_name = model.gateway or self._project_defaults[project_name]
             gateway_id = self._gateway_ids[(project_name, gateway_name)]
@@ -532,6 +539,7 @@ class SQLMeshParser:
                     config_start_line,
                     config_end_line,
                     description,
+                    seed_file_id,
                     data_hash,
                     metadata_hash,
                 ]
@@ -554,6 +562,7 @@ class SQLMeshParser:
                 "config_start_line": config_start_line,
                 "config_end_line": config_end_line,
                 "description": description,
+                "seed_file_id": seed_file_id,
                 "snapshot_hash": digest,
                 "data_hash": data_hash,
                 "metadata_hash": metadata_hash,

@@ -13,7 +13,7 @@ from sqlmesh.utils.dag import DAG
 from sqlmesh.utils.jinja import JinjaMacroRegistry
 
 from src.db import ProjectDB
-from src.parse.context_reload import _classify_paths, reload_context
+from src.parse.context_reload import _classify_paths, incremental_model_reload, reload_context
 from src.parse.parse_utils import project_cwd
 from src.parse.sqlmesh_utils import install_parse_only_engine_support
 from src.processor import ProjectProcessor
@@ -74,6 +74,23 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
         )[0]
         == "incremental"
     )
+    (root / "seeds").mkdir()
+    seed_mode, _, _, seed_paths, _, _ = _classify_paths(
+        {"seeds/raw_seed.csv"},
+        set(),
+        root=root,
+        config_roots=roots,
+    )
+    assert seed_mode == "incremental"
+    assert seed_paths == ["seeds/raw_seed.csv"]
+    non_csv_mode, _, _, non_csv_seed_paths, _, _ = _classify_paths(
+        {"seeds/values.txt"},
+        set(),
+        root=root,
+        config_roots=roots,
+    )
+    assert non_csv_mode == "incremental"
+    assert non_csv_seed_paths == ["seeds/values.txt"]
     assert (
         _classify_paths(
             {"docs/models/notes.sql"},
@@ -230,6 +247,64 @@ def test_reload_context_audit_skips_full_load(
         assert load_calls["count"] == 0
         assert audit_loads["count"] >= 1
         assert "not_null_customer_id" in context._audits
+    finally:
+        db.close()
+
+
+def test_reload_context_seed_skips_full_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    try:
+        ProjectProcessor(db, root).process(full=True)
+        install_parse_only_engine_support()
+        with project_cwd(root):
+            context = Context(paths=root, load=False)
+            context.load(update_schemas=True)
+        assert db.model_paths_for_seed_files(["seeds/raw_seed.csv"]) == ["models/raw_seed.sql"]
+        seed_file = root / "seeds" / "raw_seed.csv"
+        seed_file.write_text(
+            seed_file.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8"
+        )
+        load_calls = {"count": 0}
+        real_load = Context.load
+
+        def tracking_load(
+            self: Context,
+            update_schemas: bool = True,
+            model_fqns: set[str] | None = None,
+            use_project_index: bool = False,
+        ) -> Context:
+            load_calls["count"] += 1
+            return cast(
+                Context,
+                real_load(
+                    self,
+                    update_schemas=update_schemas,
+                    model_fqns=model_fqns,
+                    use_project_index=use_project_index,
+                ),
+            )
+
+        monkeypatch.setattr(Context, "load", tracking_load)
+        reloaded_paths: list[str] = []
+        real_incremental = incremental_model_reload
+
+        def tracking_incremental(
+            context: Context, project_root: Path, relative_paths: list[str]
+        ) -> None:
+            reloaded_paths.extend(relative_paths)
+            real_incremental(context, project_root, relative_paths)
+
+        monkeypatch.setattr(
+            "src.parse.context_reload.incremental_model_reload", tracking_incremental
+        )
+        with project_cwd(root):
+            assert reload_context(context, root, {"seeds/raw_seed.csv"}, set(), db) is True
+        assert load_calls["count"] == 0
+        assert reloaded_paths == ["models/raw_seed.sql"]
     finally:
         db.close()
 

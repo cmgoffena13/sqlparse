@@ -45,6 +45,8 @@ def _path_kind(absolute: Path, config_roots: list[Path]) -> str:
             kind = "macro"
         elif top == sqlmesh_constants.SIGNALS and relative.endswith(".py"):
             kind = "signal"
+        elif top == sqlmesh_constants.SEEDS:
+            kind = "seed"
     return kind
 
 
@@ -54,10 +56,11 @@ def _classify_paths(
     *,
     root: Path,
     config_roots: list[Path],
-) -> tuple[str, list[str], list[str], bool, bool]:
+) -> tuple[str, list[str], list[str], list[str], bool, bool]:
     mode = "none"
     model_paths: list[str] = []
     macro_paths: list[str] = []
+    seed_paths: list[str] = []
     reload_audits = False
     reload_signals = False
     workspace = root.resolve()
@@ -73,11 +76,13 @@ def _classify_paths(
             model_paths.append(relative_path)
         elif kind == "macro":
             macro_paths.append(relative_path)
+        elif kind == "seed":
+            seed_paths.append(relative_path)
         elif kind == "audit":
             reload_audits = True
         elif kind == "signal":
             reload_signals = True
-    return mode, model_paths, macro_paths, reload_audits, reload_signals
+    return mode, model_paths, macro_paths, seed_paths, reload_audits, reload_signals
 
 
 def reload_context(
@@ -88,7 +93,7 @@ def reload_context(
     db: ProjectDB,
 ) -> bool:
     roots = _config_roots(context)
-    mode, model_paths, macro_paths, reload_audits, reload_signals = _classify_paths(
+    mode, model_paths, macro_paths, seed_paths, reload_audits, reload_signals = _classify_paths(
         changed_paths,
         deleted_paths,
         root=root,
@@ -102,6 +107,10 @@ def reload_context(
         if macro_paths:
             _reload_macros(context)
             for path in db.model_paths_for_macro_files(macro_paths):
+                if path not in model_paths:
+                    model_paths.append(path)
+        if seed_paths:
+            for path in db.model_paths_for_seed_files(seed_paths):
                 if path not in model_paths:
                     model_paths.append(path)
         if model_paths:
