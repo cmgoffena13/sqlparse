@@ -47,6 +47,7 @@ from src.parse.model_utils import (
     model_is_blueprint,
     model_qualified_name,
     model_time_column,
+    read_model_file,
 )
 from src.parse.parse_utils import project_cwd, use_project_venv
 from src.parse.sqlmesh_utils import (
@@ -117,7 +118,13 @@ class SQLMeshParser:
         progress.finish()
         return bundles
 
-    def sync(self, files_snapshot: dict[str, FileSnapshot], *, show_progress: bool = False) -> int:
+    def sync(
+        self,
+        files_snapshot: dict[str, FileSnapshot],
+        *,
+        show_progress: bool = False,
+        sync_tests: bool = True,
+    ) -> int:
         projects_snapshot = self.db.get_projects_snapshot()
         gateways_snapshot = self.db.get_project_gateways_snapshot()
         self._sync_projects(projects_snapshot, gateways_snapshot)
@@ -133,21 +140,34 @@ class SQLMeshParser:
         columns_snapshot = self.db.get_columns_snapshot()
         search_docs_snapshot = self.db.get_search_docs_snapshot()
         queries_snapshot = self.db.get_queries_snapshot()
-        extract_models: list[Model] = []
+        queries_by_model: dict[int, list[QuerySnapshot]] = {}
+        columns_by_model: dict[int, list[ColumnSnapshot]] = {}
+        docs_by_model: dict[str, list[SearchDocSnapshot]] = {}
         for prior_query in queries_snapshot.values():
             self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
+            queries_by_model.setdefault(prior_query["model_id"], []).append(prior_query)
+        for prior_column in columns_snapshot.values():
+            columns_by_model.setdefault(prior_column["model_id"], []).append(prior_column)
+        for prior_doc in search_docs_snapshot.values():
+            docs_by_model.setdefault(prior_doc["model_name"], []).append(prior_doc)
+        model_macros_by_model: dict[int, list[ModelMacroSnapshot]] = {}
+        for prior_macro in model_macros_snapshot.values():
+            model_macros_by_model.setdefault(prior_macro["model_id"], []).append(prior_macro)
+        extract_models: list[Model] = []
+        extract_names: set[str] = set()
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
             self._sync_model_audits(model, models_snapshot, audits_snapshot, model_audits_snapshot)
             if need_extract:
                 extract_models.append(model)
+                extract_names.add(model_qualified_name(model))
             else:
+                model_key = model_qualified_name(model)
+                model_id = models_snapshot[model_key]["id"]
                 self._retain_model_extracts(
-                    models_snapshot[model_qualified_name(model)]["id"],
-                    model_qualified_name(model),
-                    queries_snapshot,
-                    columns_snapshot,
-                    search_docs_snapshot,
+                    queries_by_model.get(model_id, []),
+                    columns_by_model.get(model_id, []),
+                    docs_by_model.get(model_key, []),
                 )
 
         bundles = (
@@ -175,7 +195,7 @@ class SQLMeshParser:
             model_key = model_qualified_name(model)
             model_id = models_snapshot[model_key]["id"]
             query_spans = self._model_query_spans(
-                model_id, bundles.get(model_key), queries_snapshot
+                bundles.get(model_key), queries_by_model.get(model_id, [])
             )
             self._sync_model_macros(
                 model,
@@ -183,6 +203,8 @@ class SQLMeshParser:
                 macros_snapshot,
                 model_macros_snapshot,
                 query_spans,
+                rescan=model_key in extract_names,
+                retained=model_macros_by_model.get(model_id, []),
             )
 
         self.db.delete_model_macros(model_macros_snapshot)
@@ -198,12 +220,18 @@ class SQLMeshParser:
             columns_snapshot,
             tests_snapshot,
             test_references_snapshot,
+            rescan=sync_tests,
         )
 
         self.db.delete_test_references(test_references_snapshot)
         self.db.delete_tests(tests_snapshot)
 
         column_lineage_snapshot = self.db.get_column_lineage_snapshot()
+        lineage_by_model: dict[int, list[ColumnLineageSnapshot]] = {}
+        for prior_lineage in column_lineage_snapshot.values():
+            lineage_by_model.setdefault(prior_lineage["ref_column_model_id"], []).append(
+                prior_lineage
+            )
         column_name_index = build_column_name_index(columns_snapshot)
         model_name_to_id = {
             model_qualified_name(synced): models_snapshot[model_qualified_name(synced)]["id"]
@@ -222,10 +250,8 @@ class SQLMeshParser:
                     model_name_to_id,
                 )
             else:
-                self._retain_model_lineage(
-                    models_snapshot[model_qualified_name(model)]["id"],
-                    column_lineage_snapshot,
-                )
+                model_id = models_snapshot[model_qualified_name(model)]["id"]
+                self._retain_model_lineage(lineage_by_model.get(model_id, []))
 
         self.db.delete_column_lineage(column_lineage_snapshot)
         self.db.delete_search_docs(search_docs_snapshot)
@@ -409,118 +435,121 @@ class SQLMeshParser:
         models_snapshot: dict[str, ModelSnapshot],
     ) -> bool:
         qualified_name = model_qualified_name(model)
-        schema_name = model.schema_name
-        kind = model.kind.name
-        time_column = model_time_column(model)
-        grain = model_grain(model)
-        file_id = self._file_id(Path(str(model._path)), files_snapshot)
-        project_name = self._project_name_for_model(model)
-        gateway_name = model.gateway or self._project_defaults[project_name]
-        gateway_id = self._gateway_ids[(project_name, gateway_name)]
-        dialect = model.dialect
-        config_start_line, config_end_line = model_config_lines(model)
-        description = model.description
-        is_blueprint = model_is_blueprint(model)
         data_hash = model.data_hash
         metadata_hash = model.metadata_hash
-        digest = snapshot_hash(
-            [
-                file_id,
-                gateway_id,
-                dialect,
-                schema_name,
-                qualified_name,
-                kind,
-                is_blueprint,
-                time_column,
-                grain,
-                config_start_line,
-                config_end_line,
-                description,
-                data_hash,
-                metadata_hash,
-            ]
-        )
         prior = models_snapshot.get(qualified_name)
         need_extract = (
             prior is None
             or prior["data_hash"] != data_hash
             or prior["metadata_hash"] != metadata_hash
         )
-        dependencies_count = 0
-        dependents_count = 0
-        if prior is not None:
-            dependencies_count = prior["direct_dependencies_count"]
-            dependents_count = prior["direct_dependents_count"]
-        row = {
-            "file_id": file_id,
-            "gateway_id": gateway_id,
-            "dialect": dialect,
-            "schema_name": schema_name,
-            "qualified_name": qualified_name,
-            "kind": kind,
-            "is_blueprint": is_blueprint,
-            "time_column": time_column,
-            "grain": grain,
-            "config_start_line": config_start_line,
-            "config_end_line": config_end_line,
-            "description": description,
-            "snapshot_hash": digest,
-            "data_hash": data_hash,
-            "metadata_hash": metadata_hash,
-            "direct_dependencies_count": dependencies_count,
-            "direct_dependents_count": dependents_count,
-        }
-        if prior is None:
-            model_id = self.assigner.reserve("models", 1)[0]
-            self._queue("models", {"id": model_id, **row})
+        if prior is not None and not need_extract:
+            models_snapshot[qualified_name] = {
+                "id": prior["id"],
+                "snapshot_hash": prior["snapshot_hash"],
+                "data_hash": data_hash,
+                "metadata_hash": metadata_hash,
+                "direct_dependencies_count": prior["direct_dependencies_count"],
+                "direct_dependents_count": prior["direct_dependents_count"],
+                "seen": True,
+            }
         else:
-            model_id = prior["id"]
-            if prior["snapshot_hash"] != digest:
+            schema_name = model.schema_name
+            kind = model.kind.name
+            time_column = model_time_column(model)
+            grain = model_grain(model)
+            file_id = self._file_id(Path(str(model._path)), files_snapshot)
+            project_name = self._project_name_for_model(model)
+            gateway_name = model.gateway or self._project_defaults[project_name]
+            gateway_id = self._gateway_ids[(project_name, gateway_name)]
+            dialect = model.dialect
+            config_start_line, config_end_line = model_config_lines(model)
+            description = model.description
+            is_blueprint = model_is_blueprint(model)
+            digest = snapshot_hash(
+                [
+                    file_id,
+                    gateway_id,
+                    dialect,
+                    schema_name,
+                    qualified_name,
+                    kind,
+                    is_blueprint,
+                    time_column,
+                    grain,
+                    config_start_line,
+                    config_end_line,
+                    description,
+                    data_hash,
+                    metadata_hash,
+                ]
+            )
+            dependencies_count = 0
+            dependents_count = 0
+            if prior is not None:
+                dependencies_count = prior["direct_dependencies_count"]
+                dependents_count = prior["direct_dependents_count"]
+            row = {
+                "file_id": file_id,
+                "gateway_id": gateway_id,
+                "dialect": dialect,
+                "schema_name": schema_name,
+                "qualified_name": qualified_name,
+                "kind": kind,
+                "is_blueprint": is_blueprint,
+                "time_column": time_column,
+                "grain": grain,
+                "config_start_line": config_start_line,
+                "config_end_line": config_end_line,
+                "description": description,
+                "snapshot_hash": digest,
+                "data_hash": data_hash,
+                "metadata_hash": metadata_hash,
+                "direct_dependencies_count": dependencies_count,
+                "direct_dependents_count": dependents_count,
+            }
+            if prior is None:
+                model_id = self.assigner.reserve("models", 1)[0]
                 self._queue("models", {"id": model_id, **row})
-        models_snapshot[qualified_name] = {
-            "id": model_id,
-            "snapshot_hash": digest,
-            "data_hash": data_hash,
-            "metadata_hash": metadata_hash,
-            "direct_dependencies_count": dependencies_count,
-            "direct_dependents_count": dependents_count,
-            "seen": True,
-        }
+            else:
+                model_id = prior["id"]
+                if prior["snapshot_hash"] != digest:
+                    self._queue("models", {"id": model_id, **row})
+            models_snapshot[qualified_name] = {
+                "id": model_id,
+                "snapshot_hash": digest,
+                "data_hash": data_hash,
+                "metadata_hash": metadata_hash,
+                "direct_dependencies_count": dependencies_count,
+                "direct_dependents_count": dependents_count,
+                "seen": True,
+            }
         return need_extract
 
     def _retain_model_extracts(
         self,
-        model_id: int,
-        model_name: str,
-        queries_snapshot: dict[str, QuerySnapshot],
-        columns_snapshot: dict[str, ColumnSnapshot],
-        search_docs_snapshot: dict[str, SearchDocSnapshot],
+        queries: list[QuerySnapshot],
+        columns: list[ColumnSnapshot],
+        search_docs: list[SearchDocSnapshot],
     ) -> None:
-        for prior in queries_snapshot.values():
-            if prior["model_id"] == model_id:
-                prior["seen"] = True
-        for prior in columns_snapshot.values():
-            if prior["model_id"] == model_id:
-                prior["seen"] = True
-        for prior in search_docs_snapshot.values():
-            if prior["model_name"] == model_name:
-                prior["seen"] = True
+        for prior in queries:
+            prior["seen"] = True
+        for prior in columns:
+            prior["seen"] = True
+        for prior in search_docs:
+            prior["seen"] = True
 
     def _retain_model_lineage(
         self,
-        model_id: int,
-        column_lineage_snapshot: dict[str, ColumnLineageSnapshot],
+        lineage_rows: list[ColumnLineageSnapshot],
     ) -> None:
-        for prior in column_lineage_snapshot.values():
-            if prior["ref_column_model_id"] == model_id:
-                prior["seen"] = True
+        for prior in lineage_rows:
+            prior["seen"] = True
 
     def _model_query_spans(
         self,
-        model_id: int,
         bundle: ModelExtractBundle | None,
-        queries_snapshot: dict[str, QuerySnapshot],
+        queries: list[QuerySnapshot],
     ) -> list[tuple[str, int, int]]:
         spans: list[tuple[str, int, int]] = []
         if bundle is not None:
@@ -528,12 +557,8 @@ class SQLMeshParser:
                 if query["line_start"] is not None and query["line_end"] is not None:
                     spans.append((query["name"], query["line_start"], query["line_end"]))
         else:
-            for query in queries_snapshot.values():
-                if (
-                    query["model_id"] == model_id
-                    and query["line_start"] is not None
-                    and query["line_end"] is not None
-                ):
+            for query in queries:
+                if query["line_start"] is not None and query["line_end"] is not None:
                     spans.append((query["name"], query["line_start"], query["line_end"]))
         return spans
 
@@ -544,45 +569,52 @@ class SQLMeshParser:
         macros_snapshot: dict[str, MacroSnapshot],
         model_macros_snapshot: dict[str, ModelMacroSnapshot],
         query_spans: list[tuple[str, int, int]],
+        *,
+        rescan: bool,
+        retained: list[ModelMacroSnapshot],
     ) -> None:
         model_name = model_qualified_name(model)
         model_id = models_snapshot[model_name]["id"]
-        macro_names = set(model.jinja_macros.root_macros)
-        for name in model.python_env or {}:
-            if name in macros_snapshot:
-                macro_names.add(name)
-        text = ""
-        path = model._path
-        if path is not None:
-            text = Path(str(path)).read_text(encoding="utf-8")
-        linked: set[tuple[str, int]] = set()
-        for macro_name in macro_names:
-            for line in macro_call_lines(text, macro_name):
-                query_name = query_name_for_line(query_spans, line)
-                if query_name is not None:
-                    query_id = self._query_ids[model_query_name(model_name, query_name)]
-                    linked.add((macro_name, query_id))
-        for macro_name, query_id in linked:
-            key = f"{macro_name}:{model_id}:{query_id}"
-            prior = model_macros_snapshot.get(key)
-            if prior is None:
-                self._queue(
-                    "model_macros",
-                    {"macro_name": macro_name, "model_id": model_id, "query_id": query_id},
-                )
+        if not rescan:
+            for prior in retained:
+                prior["seen"] = True
+        else:
+            macro_names = set(model.jinja_macros.root_macros)
+            for name in model.python_env or {}:
+                if name in macros_snapshot:
+                    macro_names.add(name)
+            text = ""
+            path = model._path
+            if path is not None:
+                text = read_model_file(str(path))
+            linked: set[tuple[str, int]] = set()
+            for macro_name in macro_names:
+                for line in macro_call_lines(text, macro_name):
+                    query_name = query_name_for_line(query_spans, line)
+                    if query_name is not None:
+                        query_id = self._query_ids[model_query_name(model_name, query_name)]
+                        linked.add((macro_name, query_id))
+            for macro_name, query_id in linked:
+                key = f"{macro_name}:{model_id}:{query_id}"
+                prior = model_macros_snapshot.get(key)
+                if prior is None:
+                    self._queue(
+                        "model_macros",
+                        {"macro_name": macro_name, "model_id": model_id, "query_id": query_id},
+                    )
+                    model_macros_snapshot[key] = {
+                        "macro_name": macro_name,
+                        "model_id": model_id,
+                        "query_id": query_id,
+                        "seen": True,
+                    }
+                    continue
                 model_macros_snapshot[key] = {
                     "macro_name": macro_name,
                     "model_id": model_id,
                     "query_id": query_id,
                     "seen": True,
                 }
-                continue
-            model_macros_snapshot[key] = {
-                "macro_name": macro_name,
-                "model_id": model_id,
-                "query_id": query_id,
-                "seen": True,
-            }
 
     def _sync_model_audits(
         self,
@@ -954,6 +986,30 @@ class SQLMeshParser:
             }
 
     def _sync_tests(
+        self,
+        files_snapshot: dict[str, FileSnapshot],
+        models_snapshot: dict[str, ModelSnapshot],
+        columns_snapshot: dict[str, ColumnSnapshot],
+        tests_snapshot: dict[str, TestSnapshot],
+        test_references_snapshot: dict[str, TestReferenceSnapshot],
+        *,
+        rescan: bool,
+    ) -> None:
+        if not rescan:
+            for prior in tests_snapshot.values():
+                prior["seen"] = True
+            for prior in test_references_snapshot.values():
+                prior["seen"] = True
+        else:
+            self._rescan_tests(
+                files_snapshot,
+                models_snapshot,
+                columns_snapshot,
+                tests_snapshot,
+                test_references_snapshot,
+            )
+
+    def _rescan_tests(
         self,
         files_snapshot: dict[str, FileSnapshot],
         models_snapshot: dict[str, ModelSnapshot],

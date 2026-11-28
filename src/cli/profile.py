@@ -51,8 +51,10 @@ def format_profile_report(
 
 
 def run_profile(root: Path, out: Path | None) -> int:
+    from sqlmesh.core.context import Context
+
     from src.db import ProjectDB
-    from src.parse import column_lineage, sqlmesh_parser
+    from src.parse import column_lineage, context_reload, sqlmesh_parser
     from src.processor import ProjectProcessor
 
     totals: dict[str, float] = {}
@@ -60,8 +62,23 @@ def run_profile(root: Path, out: Path | None) -> int:
     restores = [
         _wrap_accumulate(ProjectDB, "recreate_schema", "db.recreate_schema", totals, counts),
         _wrap_accumulate(ProjectDB, "bulk_insert", "db.bulk_insert", totals, counts),
+        _wrap_accumulate(Context, "load", "sqlmesh.Context.load", totals, counts),
         _wrap_accumulate(ProjectProcessor, "__init__", "ProjectProcessor.__init__", totals, counts),
         _wrap_accumulate(ProjectProcessor, "process", "ProjectProcessor.process", totals, counts),
+        _wrap_accumulate(
+            context_reload,
+            "reload_context",
+            "context_reload.reload_context",
+            totals,
+            counts,
+        ),
+        _wrap_accumulate(
+            context_reload,
+            "incremental_model_reload",
+            "context_reload.incremental_model",
+            totals,
+            counts,
+        ),
         _wrap_accumulate(sqlmesh_parser.SQLMeshParser, "sync", "parser.sync", totals, counts),
         _wrap_accumulate(
             sqlmesh_parser.SQLMeshParser,

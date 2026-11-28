@@ -49,12 +49,15 @@ def test_processor_stores_is_blueprint(tmp_path: Path) -> None:
 
 
 def test_read_model_file_reflects_disk_changes(tmp_path: Path) -> None:
-    from src.parse.model_utils import read_model_file
+    from src.parse.model_utils import clear_model_file_cache, read_model_file
 
     path = tmp_path / "model.sql"
     path.write_text("first\n", encoding="utf-8")
+    clear_model_file_cache()
     assert read_model_file(str(path)) == "first\n"
     path.write_text("second\n", encoding="utf-8")
+    assert read_model_file(str(path)) == "first\n"
+    clear_model_file_cache()
     assert read_model_file(str(path)) == "second\n"
 
 
@@ -80,6 +83,9 @@ def test_model_config_lines_parses_with_the_model_dialect(
         return real_parse(text, default_dialect=default_dialect, match_dialect=match_dialect)
 
     monkeypatch.setattr("src.parse.model_utils.sqlmesh_parse", tracking_parse)
+    from src.parse.model_utils import clear_model_file_cache
+
+    clear_model_file_cache()
     start_line, end_line = model_config_lines(model)
     assert model_config_lines(model) == (start_line, end_line)
     assert seen["default_dialect"] == "bigquery"

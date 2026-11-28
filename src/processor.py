@@ -11,6 +11,8 @@ import xxhash
 from src.assigner import GlobalIDAssigner
 from src.db import BATCH_TABLES, ProjectDB
 from src.git_utils import path_spec_for_indexing, relative_path_is_ignored
+from src.parse import context_reload
+from src.parse.model_utils import clear_model_file_cache
 from src.parse.parse_utils import project_cwd
 from src.parse.sqlmesh_parser import SQLMeshParser
 
@@ -56,6 +58,7 @@ class ProjectProcessor:
         self.db_batches = self._new_batches()
         self.files_skipped: int = 0
         self.files_indexed: int = 0
+        self.changed_paths: set[str] = set()
         self._lock = threading.RLock()
         self.directories_snapshot = self.db.get_directories_snapshot()
         self.files_snapshot = self.db.get_files_snapshot()
@@ -189,6 +192,8 @@ class ProjectProcessor:
             "size_bytes": size_bytes,
         }
 
+        if file_hash != prior_hash:
+            self.changed_paths.add(file_relative_path)
         if full or file_hash != prior_hash:
             self.files_indexed += 1
             self._insert_batch()
@@ -214,6 +219,8 @@ class ProjectProcessor:
         self.start_time = None
         self.files_skipped = 0
         self.files_indexed = 0
+        self.changed_paths = set()
+        clear_model_file_cache()
         for entry in self.directories_snapshot.values():
             entry["seen"] = False
         for entry in self.files_snapshot.values():
@@ -235,10 +242,6 @@ class ProjectProcessor:
     def _process_unlocked(self, full: bool = False) -> None:
         start_time = time.perf_counter() if self.start_time is None else self.start_time
         self._reset_run_state()
-        reloaded = any(loader.reload_needed() for loader in self.parser.context._loaders)
-        if reloaded:
-            with project_cwd(self.root):
-                self.parser.context.load(update_schemas=True)
         root_s = str(self.root)
         for directory_path, directory_names, file_names in os.walk(root_s):
             dir_rel = (
@@ -268,7 +271,8 @@ class ProjectProcessor:
             self._process_files(file_names, directory_path, dir_rel, full)
 
         self._insert_batch(final=True)
-        deleted = any(not row["seen"] for row in self.files_snapshot.values()) or any(
+        deleted_paths = {path for path, row in self.files_snapshot.items() if not row["seen"]}
+        deleted = bool(deleted_paths) or any(
             not row["seen"] for row in self.directories_snapshot.values()
         )
         self.db.delete_files(self.files_snapshot)
@@ -279,9 +283,23 @@ class ProjectProcessor:
         self.directories_snapshot = {
             path: meta for path, meta in self.directories_snapshot.items() if meta["seen"]
         }
+        with project_cwd(self.root):
+            reloaded = context_reload.reload_context(
+                self.parser.context,
+                self.root,
+                self.changed_paths,
+                deleted_paths,
+            )
         models_indexed = 0
         if reloaded or full or self.files_indexed or deleted:
-            models_indexed = self.parser.sync(self.files_snapshot, show_progress=full)
+            sync_tests = (
+                full or deleted or any(file_path_is_test(path) for path in self.changed_paths)
+            )
+            models_indexed = self.parser.sync(
+                self.files_snapshot,
+                show_progress=full,
+                sync_tests=sync_tests,
+            )
 
         duration_ms = round((time.perf_counter() - start_time) * 1000)
         indexed = (

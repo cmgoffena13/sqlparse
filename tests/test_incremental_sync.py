@@ -1,0 +1,189 @@
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+from sqlmesh.core.model import Model
+
+from src.db import ProjectDB
+from src.parse import model_utils
+from src.parse import test_utils as parse_test_utils
+from src.parse.model_utils import clear_model_file_cache, model_config_lines, read_model_file
+from src.processor import ProjectProcessor
+from tests.conftest import FIXTURE_PROJECT, memory_fqn
+
+CUSTOMERS_FQN = memory_fqn("sushi.customers")
+
+
+def _mutate_customers_query(customers: Path) -> None:
+    text = customers.read_text(encoding="utf-8")
+    marker = "customer_id, -- Customer identifier"
+    replacement = "customer_id AS customer_id, -- Customer identifier"
+    customers.write_text(
+        text.replace(marker, replacement, 1)
+        if replacement not in text
+        else text.replace(replacement, marker, 1),
+        encoding="utf-8",
+    )
+
+
+def test_incremental_model_edit_extracts_one_model_without_config_lines_on_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        config_paths: list[str] = []
+        real_config_lines = model_utils.model_config_lines
+
+        def tracking_config_lines(model: Model) -> tuple[int, int]:
+            config_paths.append(str(model._path))
+            return real_config_lines(model)
+
+        monkeypatch.setattr(model_utils, "model_config_lines", tracking_config_lines)
+        monkeypatch.setattr(
+            "src.parse.sqlmesh_parser.model_config_lines",
+            tracking_config_lines,
+        )
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert processor.files_indexed == 1
+        assert config_paths == [str(customers)]
+        rows = db.fetch(
+            "SELECT qualified_name FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        )
+        assert rows[0]["qualified_name"] == CUSTOMERS_FQN
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_model_edit_skips_macro_file_reads_for_unchanged_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        read_paths: list[str] = []
+        real_read = Path.read_text
+
+        def tracking_read(
+            self: Path,
+            encoding: str | None = None,
+            errors: str | None = None,
+        ) -> str:
+            read_paths.append(str(self))
+            return real_read(self, encoding=encoding, errors=errors)
+
+        monkeypatch.setattr(Path, "read_text", tracking_read)
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        read_paths.clear()
+        processor.process()
+        model_sql_reads = {
+            path
+            for path in read_paths
+            if "/models/" in path.replace("\\", "/") and path.endswith(".sql")
+        }
+        assert str(customers) in model_sql_reads
+        assert {Path(path).name for path in model_sql_reads} == {"customers.sql"}
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_process_skips_test_line_span_when_tests_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        span_calls = {"count": 0}
+        real_span = parse_test_utils.test_line_span
+
+        def tracking_span(path: Path, test_name: str) -> tuple[int, int]:
+            span_calls["count"] += 1
+            return real_span(path, test_name)
+
+        monkeypatch.setattr("src.parse.sqlmesh_parser.test_line_span", tracking_span)
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert span_calls["count"] == 0
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_unchanged_model_hashes_skip_model_config_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.parse.sqlmesh_parser import SQLMeshParser
+
+    db = ProjectDB(FIXTURE_PROJECT)
+    processor = ProjectProcessor(db, FIXTURE_PROJECT)
+    try:
+        processor.process(full=True)
+        config_calls = {"count": 0}
+        real_config_lines = model_config_lines
+
+        def tracking_config_lines(model: Model) -> tuple[int, int]:
+            config_calls["count"] += 1
+            return real_config_lines(model)
+
+        monkeypatch.setattr("src.parse.sqlmesh_parser.model_config_lines", tracking_config_lines)
+        parser = processor.parser
+        assert isinstance(parser, SQLMeshParser)
+        models_snapshot = db.get_models_snapshot()
+        files_snapshot = processor.files_snapshot
+        config_calls["count"] = 0
+        for model in parser.context.models.values():
+            need_extract = parser._sync_model(model, files_snapshot, models_snapshot)
+            assert need_extract is False
+        assert config_calls["count"] == 0
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_read_model_file_cache_clears_between_process_passes(tmp_path: Path) -> None:
+    path = tmp_path / "model.sql"
+    path.write_text("first\n", encoding="utf-8")
+    clear_model_file_cache()
+    assert read_model_file(str(path)) == "first\n"
+    path.write_text("second\n", encoding="utf-8")
+    assert read_model_file(str(path)) == "first\n"
+    clear_model_file_cache()
+    assert read_model_file(str(path)) == "second\n"
+
+
+def test_processor_clears_file_cache_each_process(tmp_path: Path) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        customers = root / "models" / "customers.sql"
+        first = read_model_file(str(customers))
+        customers.write_text(first + "\n-- cache clear\n", encoding="utf-8")
+        time.sleep(0.01)
+        processor.process()
+        assert "-- cache clear" in read_model_file(str(customers))
+    finally:
+        processor.close()
+        db.close()

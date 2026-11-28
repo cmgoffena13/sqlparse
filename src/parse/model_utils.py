@@ -10,6 +10,12 @@ from sqlmesh.utils.yaml import YAML
 
 from src.parse.sqlmesh_utils import normalized_model_name
 
+_FILE_TEXT: dict[str, str] = {}
+
+
+def clear_model_file_cache() -> None:
+    _FILE_TEXT.clear()
+
 
 def model_qualified_name(model: Model) -> str:
     return normalized_model_name(model.fqn, model.default_catalog, model.dialect)
@@ -37,7 +43,11 @@ def model_grain(model: Model) -> str | None:
 
 
 def read_model_file(path: str) -> str:
-    return Path(path).read_text(encoding="utf-8")
+    text = _FILE_TEXT.get(path)
+    if text is None:
+        text = Path(path).read_text(encoding="utf-8")
+        _FILE_TEXT[path] = text
+    return text
 
 
 def _sql_model_config_span(path: str, dialect: str) -> tuple[int, int]:
