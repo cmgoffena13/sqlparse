@@ -14,12 +14,14 @@ from src.db import (
     MacroSnapshot,
     ModelAuditSnapshot,
     ModelMacroSnapshot,
+    ModelSignalSnapshot,
     ModelSnapshot,
     ProjectDB,
     ProjectGatewaySnapshot,
     ProjectSnapshot,
     QuerySnapshot,
     SearchDocSnapshot,
+    SignalSnapshot,
     TestReferenceSnapshot,
     TestSnapshot,
 )
@@ -50,6 +52,7 @@ from src.parse.model_utils import (
     read_model_file,
 )
 from src.parse.parse_utils import project_cwd, use_project_venv
+from src.parse.signal_utils import signal_locations
 from src.parse.sqlmesh_utils import (
     catalog_for_connection,
     column_label,
@@ -133,10 +136,13 @@ class SQLMeshParser:
         self._sync_macros(files_snapshot, macros_snapshot)
         audits_snapshot = self.db.get_audits_snapshot()
         self._sync_audits(files_snapshot, audits_snapshot)
+        signals_snapshot = self.db.get_signals_snapshot()
+        self._sync_signals(files_snapshot, signals_snapshot)
 
         models_snapshot = self.db.get_models_snapshot()
         model_macros_snapshot = self.db.get_model_macros_snapshot()
         model_audits_snapshot = self.db.get_model_audits_snapshot()
+        model_signals_snapshot = self.db.get_model_signals_snapshot()
         columns_snapshot = self.db.get_columns_snapshot()
         search_docs_snapshot = self.db.get_search_docs_snapshot()
         queries_snapshot = self.db.get_queries_snapshot()
@@ -158,6 +164,9 @@ class SQLMeshParser:
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
             self._sync_model_audits(model, models_snapshot, audits_snapshot, model_audits_snapshot)
+            self._sync_model_signals(
+                model, models_snapshot, signals_snapshot, model_signals_snapshot
+            )
             if need_extract:
                 extract_models.append(model)
                 extract_names.add(model_qualified_name(model))
@@ -211,6 +220,8 @@ class SQLMeshParser:
         self.db.delete_macros(macros_snapshot)
         self.db.delete_model_audits(model_audits_snapshot)
         self.db.delete_audits(audits_snapshot)
+        self.db.delete_model_signals(model_signals_snapshot)
+        self.db.delete_signals(signals_snapshot)
 
         tests_snapshot = self.db.get_tests_snapshot()
         test_references_snapshot = self.db.get_test_references_snapshot()
@@ -354,6 +365,47 @@ class SQLMeshParser:
                     },
                 )
             audits_snapshot[name] = {"id": audit_id, "snapshot_hash": digest, "seen": True}
+
+    def _sync_signals(
+        self,
+        files_snapshot: dict[str, FileSnapshot],
+        signals_snapshot: dict[str, SignalSnapshot],
+    ) -> None:
+        for name, location in signal_locations(self.context).items():
+            file_id = self._file_id(location["path"], files_snapshot)
+            line_start = location["line_start"]
+            line_end = location["line_end"]
+            digest = snapshot_hash([file_id, name, line_start, line_end])
+            prior = signals_snapshot.get(name)
+            if prior is None:
+                signal_id = self.assigner.reserve("signals", 1)[0]
+                self._queue(
+                    "signals",
+                    {
+                        "id": signal_id,
+                        "file_id": file_id,
+                        "name": name,
+                        "line_start": line_start,
+                        "line_end": line_end,
+                        "snapshot_hash": digest,
+                    },
+                )
+                signals_snapshot[name] = {"id": signal_id, "snapshot_hash": digest, "seen": True}
+                continue
+            signal_id = prior["id"]
+            if prior["snapshot_hash"] != digest:
+                self._queue(
+                    "signals",
+                    {
+                        "id": signal_id,
+                        "file_id": file_id,
+                        "name": name,
+                        "line_start": line_start,
+                        "line_end": line_end,
+                        "snapshot_hash": digest,
+                    },
+                )
+            signals_snapshot[name] = {"id": signal_id, "snapshot_hash": digest, "seen": True}
 
     def _sync_projects(
         self,
@@ -641,6 +693,34 @@ class SQLMeshParser:
                 continue
             model_audits_snapshot[key] = {
                 "audit_name": audit_name,
+                "model_id": model_id,
+                "seen": True,
+            }
+
+    def _sync_model_signals(
+        self,
+        model: Model,
+        models_snapshot: dict[str, ModelSnapshot],
+        signals_snapshot: dict[str, SignalSnapshot],
+        model_signals_snapshot: dict[str, ModelSignalSnapshot],
+    ) -> None:
+        model_id = models_snapshot[model_qualified_name(model)]["id"]
+        signal_names = {signal_name for signal_name, _ in model.signals}
+        for signal_name in signal_names:
+            if signal_name not in signals_snapshot:
+                continue
+            key = f"{signal_name}:{model_id}"
+            prior = model_signals_snapshot.get(key)
+            if prior is None:
+                self._queue("model_signals", {"signal_name": signal_name, "model_id": model_id})
+                model_signals_snapshot[key] = {
+                    "signal_name": signal_name,
+                    "model_id": model_id,
+                    "seen": True,
+                }
+                continue
+            model_signals_snapshot[key] = {
+                "signal_name": signal_name,
                 "model_id": model_id,
                 "seen": True,
             }

@@ -108,7 +108,7 @@ def test_init_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
         count = db.fetch("SELECT COUNT(*) AS file_count FROM files")[0]["file_count"]
     finally:
         db.close()
-        assert count == 14
+        assert count == 15
 
 
 def test_reload_alias_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,7 +121,7 @@ def test_reload_alias_indexes_the_fixture(monkeypatch: pytest.MonkeyPatch) -> No
         count = db.fetch("SELECT COUNT(*) AS file_count FROM files")[0]["file_count"]
     finally:
         db.close()
-        assert count == 14
+        assert count == 15
 
 
 def test_init_missing_directory_exits_one(

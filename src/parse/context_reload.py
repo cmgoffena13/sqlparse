@@ -43,6 +43,8 @@ def _path_kind(absolute: Path, config_roots: list[Path]) -> str:
             kind = "audit"
         elif top == sqlmesh_constants.MACROS and relative.endswith((".sql", ".py")):
             kind = "macro"
+        elif top == sqlmesh_constants.SIGNALS and relative.endswith(".py"):
+            kind = "signal"
     return kind
 
 
@@ -52,11 +54,12 @@ def _classify_paths(
     *,
     root: Path,
     config_roots: list[Path],
-) -> tuple[str, list[str], list[str], bool]:
+) -> tuple[str, list[str], list[str], bool, bool]:
     mode = "none"
     model_paths: list[str] = []
     macro_paths: list[str] = []
     reload_audits = False
+    reload_signals = False
     workspace = root.resolve()
     for relative_path in changed_paths | deleted_paths:
         kind = _path_kind((workspace / relative_path).resolve(), config_roots)
@@ -70,9 +73,11 @@ def _classify_paths(
             model_paths.append(relative_path)
         elif kind == "macro":
             macro_paths.append(relative_path)
-        else:
+        elif kind == "audit":
             reload_audits = True
-    return mode, model_paths, macro_paths, reload_audits
+        elif kind == "signal":
+            reload_signals = True
+    return mode, model_paths, macro_paths, reload_audits, reload_signals
 
 
 def reload_context(
@@ -83,7 +88,7 @@ def reload_context(
     db: ProjectDB,
 ) -> bool:
     roots = _config_roots(context)
-    mode, model_paths, macro_paths, reload_audits = _classify_paths(
+    mode, model_paths, macro_paths, reload_audits, reload_signals = _classify_paths(
         changed_paths,
         deleted_paths,
         root=root,
@@ -103,6 +108,8 @@ def reload_context(
             incremental_model_reload(context, root, model_paths)
         if reload_audits:
             _reload_audits(context)
+        if reload_signals:
+            _reload_signals(context)
         reloaded = True
     return reloaded
 
@@ -113,9 +120,9 @@ def incremental_model_reload(context: Context, root: Path, relative_paths: list[
     by_loader = _group_by_loader(context, existing)
     for loader, paths in by_loader.items():
         sql_loader = cast(SqlMeshLoader, loader)
-        refreshed.extend(
-            _reload_model_paths(context, sql_loader, paths, sql_loader._load_signals())
-        )
+        with sys_path(sql_loader.config_path):
+            signals = sql_loader._load_signals()
+        refreshed.extend(_reload_model_paths(context, sql_loader, paths, signals))
     if deleted:
         _drop_models_for_paths(context, deleted)
     _rebuild_dag_and_schemas(context, refreshed)
@@ -144,6 +151,13 @@ def _reload_audits(context: Context) -> None:
                     context._audits[name] = audit
                 else:
                     context._standalone_audits[name] = audit
+
+
+def _reload_signals(context: Context) -> None:
+    for loader in context._loaders:
+        if isinstance(loader, SqlMeshLoader):
+            with sys_path(loader.config_path):
+                loader._load_signals()
 
 
 def _split_existing_deleted(root: Path, relative_paths: list[str]) -> tuple[list[Path], list[Path]]:

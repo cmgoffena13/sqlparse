@@ -67,6 +67,15 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert (
         _classify_paths(
+            {"signals/always_ready.py"},
+            set(),
+            root=root,
+            config_roots=roots,
+        )[0]
+        == "incremental"
+    )
+    assert (
+        _classify_paths(
             {"docs/models/notes.sql"},
             set(),
             root=root,
@@ -221,6 +230,58 @@ def test_reload_context_audit_skips_full_load(
         assert load_calls["count"] == 0
         assert audit_loads["count"] >= 1
         assert "not_null_customer_id" in context._audits
+    finally:
+        db.close()
+
+
+def test_reload_context_signal_skips_full_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    with project_cwd(root):
+        context = Context(paths=root, load=False)
+        context.load(update_schemas=True)
+    signal_file = root / "signals" / "always_ready.py"
+    signal_file.write_text(
+        signal_file.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8"
+    )
+    load_calls = {"count": 0}
+    real_load = Context.load
+
+    def tracking_load(
+        self: Context,
+        update_schemas: bool = True,
+        model_fqns: set[str] | None = None,
+        use_project_index: bool = False,
+    ) -> Context:
+        load_calls["count"] += 1
+        return cast(
+            Context,
+            real_load(
+                self,
+                update_schemas=update_schemas,
+                model_fqns=model_fqns,
+                use_project_index=use_project_index,
+            ),
+        )
+
+    monkeypatch.setattr(Context, "load", tracking_load)
+    signal_loads = {"count": 0}
+    real_load_signals = SqlMeshLoader._load_signals
+
+    def tracking_load_signals(self: SqlMeshLoader) -> object:
+        signal_loads["count"] += 1
+        return real_load_signals(self)
+
+    monkeypatch.setattr(SqlMeshLoader, "_load_signals", tracking_load_signals)
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert reload_context(context, root, {"signals/always_ready.py"}, set(), db) is True
+        assert load_calls["count"] == 0
+        assert signal_loads["count"] >= 1
     finally:
         db.close()
 

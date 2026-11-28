@@ -24,8 +24,8 @@ def test_sql_tree_by_model_name_lists_queries_with_counts() -> None:
         "\n"
         "## SQL Tree\n"
         "\n"
-        "L12-21 $cte (1J, 4S, 2M)\n"
-        "L22-26 └── $ (1E, 3S)\n"
+        "L15-24 $cte (1J, 4S, 2M)\n"
+        "L25-29 └── $ (1E, 3S)\n"
         "\n"
         "## Macro Refs\n"
         "\n"
@@ -36,6 +36,11 @@ def test_sql_tree_by_model_name_lists_queries_with_counts() -> None:
         "\n"
         "audits/not_null_customer_id.sql\n"
         "  • not_null_customer_id\n"
+        "\n"
+        "## Signal Refs\n"
+        "\n"
+        "signals/always_ready.py\n"
+        "  • always_ready\n"
     )
 
 
@@ -54,8 +59,8 @@ def test_sql_tree_by_file_path() -> None:
         "\n"
         "## SQL Tree\n"
         "\n"
-        "L12-21 $cte (1J, 4S, 2M)\n"
-        "L22-26 └── $ (1E, 3S)\n"
+        "L15-24 $cte (1J, 4S, 2M)\n"
+        "L25-29 └── $ (1E, 3S)\n"
         "\n"
         "## Macro Refs\n"
         "\n"
@@ -66,6 +71,11 @@ def test_sql_tree_by_file_path() -> None:
         "\n"
         "audits/not_null_customer_id.sql\n"
         "  • not_null_customer_id\n"
+        "\n"
+        "## Signal Refs\n"
+        "\n"
+        "signals/always_ready.py\n"
+        "  • always_ready\n"
     )
 
 

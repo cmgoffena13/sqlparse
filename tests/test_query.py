@@ -7,11 +7,11 @@ from tests.conftest import FIXTURE_PROJECT
 _FINAL = (
     "File: models/customers.sql\n"
     "\n"
-    "L22 | SELECT\n"
-    "L23 |   customer_id, -- Customer identifier\n"
-    "L24 |   {{ cents_to_dollars('amount_cents') }} AS amount, /* Order amount in dollars */\n"
-    "L25 |   status -- Customer status\n"
-    "L26 | FROM cte\n"
+    "L25 | SELECT\n"
+    "L26 |   customer_id, -- Customer identifier\n"
+    "L27 |   {{ cents_to_dollars('amount_cents') }} AS amount, /* Order amount in dollars */\n"
+    "L28 |   status -- Customer status\n"
+    "L29 | FROM cte\n"
     "\n"
     "## Macro Refs\n"
     "\n"
@@ -21,16 +21,16 @@ _FINAL = (
 _cte = (
     "File: models/customers.sql\n"
     "\n"
-    "L12 | WITH cte AS (\n"
-    "L13 |   SELECT\n"
-    "L14 |     s.customer_id,\n"
-    "L15 |     o.customer_id,\n"
-    "L16 |     s.status,\n"
-    "L17 |     o.amount_cents\n"
-    "L18 |   FROM raw.customers AS s\n"
-    "L19 |   JOIN raw.orders AS o\n"
-    "L20 |     ON s.customer_id = o.customer_id\n"
-    "L21 | )\n"
+    "L15 | WITH cte AS (\n"
+    "L16 |   SELECT\n"
+    "L17 |     s.customer_id,\n"
+    "L18 |     o.customer_id,\n"
+    "L19 |     s.status,\n"
+    "L20 |     o.amount_cents\n"
+    "L21 |   FROM raw.customers AS s\n"
+    "L22 |   JOIN raw.orders AS o\n"
+    "L23 |     ON s.customer_id = o.customer_id\n"
+    "L24 | )\n"
 )
 
 _FINAL_SCHEMA = (
@@ -174,16 +174,16 @@ def test_query_header_follows_the_input_kind() -> None:
     assert by_file == (
         "Model: sushi.customers\n"
         "\n"
-        "L12 | WITH cte AS (\n"
-        "L13 |   SELECT\n"
-        "L14 |     s.customer_id,\n"
-        "L15 |     o.customer_id,\n"
-        "L16 |     s.status,\n"
-        "L17 |     o.amount_cents\n"
-        "L18 |   FROM raw.customers AS s\n"
-        "L19 |   JOIN raw.orders AS o\n"
-        "L20 |     ON s.customer_id = o.customer_id\n"
-        "L21 | )\n"
+        "L15 | WITH cte AS (\n"
+        "L16 |   SELECT\n"
+        "L17 |     s.customer_id,\n"
+        "L18 |     o.customer_id,\n"
+        "L19 |     s.status,\n"
+        "L20 |     o.amount_cents\n"
+        "L21 |   FROM raw.customers AS s\n"
+        "L22 |   JOIN raw.orders AS o\n"
+        "L23 |     ON s.customer_id = o.customer_id\n"
+        "L24 | )\n"
     )
     assert "File:" not in by_file
 
@@ -210,15 +210,18 @@ def test_query_named_model_returns_the_config() -> None:
     finally:
         db.close()
     config = (
-        "L1 | MODEL (\n"
-        "L2 |   name sushi.customers,\n"
-        "L3 |   kind FULL,\n"
-        "L4 |   audits [\n"
-        "L5 |     not_null_customer_id,\n"
-        "L6 |     unique_values(columns := (customer_id)),\n"
-        "L7 |   ],\n"
-        "L8 |   description 'Customer grain with order amounts'\n"
-        "L9 | );\n"
+        "L1  | MODEL (\n"
+        "L2  |   name sushi.customers,\n"
+        "L3  |   kind FULL,\n"
+        "L4  |   audits [\n"
+        "L5  |     not_null_customer_id,\n"
+        "L6  |     unique_values(columns := (customer_id)),\n"
+        "L7  |   ],\n"
+        "L8  |   signals [\n"
+        "L9  |     always_ready,\n"
+        "L10 |   ],\n"
+        "L11 |   description 'Customer grain with order amounts'\n"
+        "L12 | );\n"
     )
     assert by_name == f"File: models/customers.sql\n\n{config}"
     assert by_file == f"Model: sushi.customers\n\n{config}"
@@ -282,8 +285,8 @@ def test_span_at_lines_returns_the_containing_query() -> None:
     db = ProjectDB(FIXTURE_PROJECT)
     try:
         ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
-        cte = get_span_at_lines(db, "models/customers.sql", 15)
-        final = get_span_at_lines(db, "models/customers.sql", 24)
+        cte = get_span_at_lines(db, "models/customers.sql", 18)
+        final = get_span_at_lines(db, "models/customers.sql", 27)
     finally:
         db.close()
     assert cte == _cte.replace(
@@ -305,15 +308,18 @@ def test_span_at_lines_on_model_config_shows_the_config() -> None:
         "Model: sushi.customers\n"
         "Query: $CONFIG\n"
         "\n"
-        "L1 | MODEL (\n"
-        "L2 |   name sushi.customers,\n"
-        "L3 |   kind FULL,\n"
-        "L4 |   audits [\n"
-        "L5 |     not_null_customer_id,\n"
-        "L6 |     unique_values(columns := (customer_id)),\n"
-        "L7 |   ],\n"
-        "L8 |   description 'Customer grain with order amounts'\n"
-        "L9 | );\n"
+        "L1  | MODEL (\n"
+        "L2  |   name sushi.customers,\n"
+        "L3  |   kind FULL,\n"
+        "L4  |   audits [\n"
+        "L5  |     not_null_customer_id,\n"
+        "L6  |     unique_values(columns := (customer_id)),\n"
+        "L7  |   ],\n"
+        "L8  |   signals [\n"
+        "L9  |     always_ready,\n"
+        "L10 |   ],\n"
+        "L11 |   description 'Customer grain with order amounts'\n"
+        "L12 | );\n"
     )
 
 
@@ -335,7 +341,7 @@ def test_span_at_lines_uses_the_closest_query_beside_the_range() -> None:
     db = ProjectDB(FIXTURE_PROJECT)
     try:
         ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
-        out = get_span_at_lines(db, "models/customers.sql", 11)
+        out = get_span_at_lines(db, "models/customers.sql", 14)
     finally:
         db.close()
     assert out == _cte.replace(
@@ -374,6 +380,27 @@ def test_span_at_lines_returns_an_audit() -> None:
         "L5 | SELECT *\n"
         "L6 | FROM @this_model\n"
         "L7 | WHERE customer_id IS NULL\n"
+        "\n"
+        "## Models\n"
+        "\n"
+        "  • sushi.customers\n"
+    )
+    assert "## Output" not in out
+
+
+def test_span_at_lines_returns_a_signal() -> None:
+    db = ProjectDB(FIXTURE_PROJECT)
+    try:
+        ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
+        out = get_span_at_lines(db, "signals/always_ready.py", 6)
+    finally:
+        db.close()
+    assert out == (
+        "Signal: always_ready\n"
+        "\n"
+        "L5 | @signal()\n"
+        "L6 | def always_ready(batch: DatetimeRanges, snapshot, context) -> bool:\n"
+        "L7 |     return True\n"
         "\n"
         "## Models\n"
         "\n"
@@ -447,20 +474,24 @@ def test_span_at_lines_keeps_audits_macros_and_tests_in_their_directories() -> N
     try:
         ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
         missing_audit = get_span_at_lines(db, "audits/missing.sql", 1)
+        missing_signal = get_span_at_lines(db, "signals/missing.py", 1)
         missing_macro = get_span_at_lines(db, "macros/missing.sql", 1)
         missing_test = get_span_at_lines(db, "tests/missing.yaml", 1)
         nested_audit = get_span_at_lines(db, "team/audits/missing.sql", 1)
+        nested_signal = get_span_at_lines(db, "team/signals/missing.py", 1)
         nested_macro = get_span_at_lines(db, "team/macros/missing.py", 1)
         nested_test = get_span_at_lines(db, "team/tests/missing.yaml", 1)
         named_like_audit = get_span_at_lines(db, "models/audits.sql", 1)
         named_like_test = get_span_at_lines(db, "models/tests.sql", 1)
-        model = get_span_at_lines(db, "models/customers.sql", 12)
+        model = get_span_at_lines(db, "models/customers.sql", 15)
     finally:
         db.close()
     assert missing_audit == "No audit found."
+    assert missing_signal == "No signal found."
     assert missing_macro == "No macro found."
     assert missing_test == "No test found."
     assert nested_audit == "No audit found."
+    assert nested_signal == "No signal found."
     assert nested_macro == "No macro found."
     assert nested_test == "No test found."
     assert named_like_audit == "No model found."

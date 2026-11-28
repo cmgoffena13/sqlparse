@@ -24,6 +24,7 @@ from src.sqlparse_mcp.query import get_query_schema as run_get_query_schema
 from src.sqlparse_mcp.query import get_span_at_lines as run_get_span_at_lines
 from src.sqlparse_mcp.search import search as run_search
 from src.sqlparse_mcp.session_stats import SessionStatsMiddleware, format_session_stats_report
+from src.sqlparse_mcp.signal import get_signal as run_get_signal
 from src.sqlparse_mcp.skill import DESCRIPTION, SKILL_INSTRUCTIONS
 from src.utils import get_sqlparse_config_dir
 
@@ -160,7 +161,7 @@ def get_directory_tree(ctx: Context, directory_path: str | None = None) -> str:
 @mcp.tool()
 def get_model(ctx: Context, target: str) -> str:
     """
-    Return a model's SQL tree, macro refs, audit refs, and test refs.
+    Return a model's SQL tree, macro refs, audit refs, signal refs, and test refs.
 
     Target can be a model name or model file path.
     Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
@@ -259,6 +260,20 @@ def get_audit(
     """
     return _processor(ctx).run_query(
         lambda db: run_get_audit(db, file_path, audit_name, include_call_sites)
+    )
+
+
+@mcp.tool()
+def get_signal(
+    ctx: Context, file_path: str, signal_name: str, include_call_sites: bool = False
+) -> str:
+    """
+    Return a signal's definition.
+
+    Exclude model references by default; set ``include_call_sites`` to include them.
+    """
+    return _processor(ctx).run_query(
+        lambda db: run_get_signal(db, file_path, signal_name, include_call_sites)
     )
 
 

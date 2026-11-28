@@ -486,7 +486,7 @@ def test_processor_indexes_files_and_directories() -> None:
     finally:
         processor.close()
         db.close()
-    assert directories == ["audits", "macros", "models", "seeds", "tests"]
+    assert directories == ["audits", "macros", "models", "seeds", "signals", "tests"]
     assert config["directory_id"] is None
     assert config["language"] == "yaml"
     assert config["normalized_path"] == "config"
@@ -504,7 +504,7 @@ def test_processor_indexes_files_and_directories() -> None:
     assert external["is_config"] == 0
     assert test_orders["is_test"] == 1
     assert test_orders["is_config"] == 0
-    assert file_count == 14
+    assert file_count == 15
     assert set(first_projects) == {"sushi"}
     assert set(first_gateways) == {"local"}
     assert first_gateways["local"]["project_id"] == first_projects["sushi"]["id"]
@@ -531,7 +531,7 @@ def test_processor_indexes_files_and_directories() -> None:
     assert first_models[CUSTOMERS_FQN]["gateway_id"] == first_gateways["local"]["id"]
     assert first_models[CUSTOMERS_FQN]["dialect"] == "duckdb"
     assert first_models[CUSTOMERS_FQN]["config_start_line"] == 1
-    assert first_models[CUSTOMERS_FQN]["config_end_line"] == 9
+    assert first_models[CUSTOMERS_FQN]["config_end_line"] == 12
     assert first_models[CUSTOMERS_FQN]["description"] == "Customer grain with order amounts"
     assert first_models[CUSTOMERS_FQN]["snapshot_hash"]
     assert first_models[CUSTOMERS_FQN]["data_hash"]
@@ -635,8 +635,8 @@ def test_processor_indexes_files_and_directories() -> None:
     customers_root = first_queries[(customers_id, "$")]
     customers_cte = first_queries[(customers_id, "$cte")]
     assert customers_root["depth"] == 0
-    assert customers_root["line_start"] == 22
-    assert customers_root["line_end"] == 26
+    assert customers_root["line_start"] == 25
+    assert customers_root["line_end"] == 29
     assert customers_root["line_count"] == 5
     assert customers_root["file_id"] == customer["id"]
     assert customers_root["model_id"] == customers_id
@@ -650,8 +650,8 @@ def test_processor_indexes_files_and_directories() -> None:
     assert customers_root["having_condition_count"] == 0
     assert customers_root["order_by_col_count"] == 0
     assert customers_cte["depth"] == 1
-    assert customers_cte["line_start"] == 12
-    assert customers_cte["line_end"] == 21
+    assert customers_cte["line_start"] == 15
+    assert customers_cte["line_end"] == 24
     assert customers_cte["line_count"] == 10
     assert customers_cte["select_col_count"] == 4
     assert customers_cte["select_expr_count"] == 0

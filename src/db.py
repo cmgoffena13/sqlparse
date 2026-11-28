@@ -15,6 +15,8 @@ BATCH_TABLES = {
     "model_macros",
     "audits",
     "model_audits",
+    "signals",
+    "model_signals",
     "queries",
     "columns",
     "column_lineage",
@@ -31,6 +33,7 @@ ASSIGNER_TABLES = {
     "models",
     "macros",
     "audits",
+    "signals",
     "queries",
     "columns",
     "column_lineage",
@@ -113,6 +116,18 @@ class AuditSnapshot(TypedDict):
 
 class ModelAuditSnapshot(TypedDict):
     audit_name: str
+    model_id: int
+    seen: bool
+
+
+class SignalSnapshot(TypedDict):
+    id: int
+    snapshot_hash: str
+    seen: bool
+
+
+class ModelSignalSnapshot(TypedDict):
+    signal_name: str
     model_id: int
     seen: bool
 
@@ -459,6 +474,33 @@ class ProjectDB:
                 rows,
             )
 
+    def get_signals_snapshot(self) -> dict[str, SignalSnapshot]:
+        cursor = self.connection.execute("SELECT id, name, snapshot_hash FROM signals")
+        return {str(row["name"]): self._signal_snapshot(row) for row in cursor}
+
+    def delete_signals(self, signals: dict[str, SignalSnapshot]) -> None:
+        signal_ids = [row["id"] for row in signals.values() if not row["seen"]]
+        self.delete_ids("signals", signal_ids)
+
+    def get_model_signals_snapshot(self) -> dict[str, ModelSignalSnapshot]:
+        cursor = self.connection.execute("SELECT signal_name, model_id FROM model_signals")
+        return {
+            f"{row['signal_name']}:{row['model_id']}": self._model_signal_snapshot(row)
+            for row in cursor
+        }
+
+    def delete_model_signals(self, model_signals: dict[str, ModelSignalSnapshot]) -> None:
+        rows = [
+            (row["signal_name"], row["model_id"])
+            for row in model_signals.values()
+            if not row["seen"]
+        ]
+        with self.connection:
+            self.connection.executemany(
+                "DELETE FROM model_signals WHERE signal_name = ? AND model_id = ?",
+                rows,
+            )
+
     def get_column_lineage_snapshot(self) -> dict[str, ColumnLineageSnapshot]:
         cursor = self.connection.execute(
             "SELECT id, ref_column_model_id, ref_column_qualified_name, "
@@ -604,6 +646,20 @@ class ProjectDB:
             "seen": False,
         }
 
+    def _signal_snapshot(self, row: sqlite3.Row) -> SignalSnapshot:
+        return {
+            "id": int(row["id"]),
+            "snapshot_hash": str(row["snapshot_hash"]),
+            "seen": False,
+        }
+
+    def _model_signal_snapshot(self, row: sqlite3.Row) -> ModelSignalSnapshot:
+        return {
+            "signal_name": str(row["signal_name"]),
+            "model_id": int(row["model_id"]),
+            "seen": False,
+        }
+
     def _column_lineage_snapshot(self, row: sqlite3.Row) -> ColumnLineageSnapshot:
         return {
             "id": int(row["id"]),
@@ -722,6 +778,26 @@ class ProjectDB:
                 )
                 """,
                 batches["model_audits"],
+            )
+            self.connection.executemany(
+                """
+                INSERT OR REPLACE INTO signals (
+                    id, file_id, name, line_start, line_end, snapshot_hash
+                ) VALUES (
+                    :id, :file_id, :name, :line_start, :line_end, :snapshot_hash
+                )
+                """,
+                batches["signals"],
+            )
+            self.connection.executemany(
+                """
+                INSERT OR IGNORE INTO model_signals (
+                    signal_name, model_id
+                ) VALUES (
+                    :signal_name, :model_id
+                )
+                """,
+                batches["model_signals"],
             )
             self.connection.executemany(
                 """

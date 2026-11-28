@@ -33,6 +33,7 @@ SQLParse is a SQLMesh project indexer that gives agents fast, accurate, and comp
 | `get_test` | Return a test definition. |
 | `get_macro` | Return a macro's definition and the model queries that use it. |
 | `get_audit` | Return an audit's definition and the models that use it. |
+| `get_signal` | Return a signal's definition and the models that use it. |
 | `get_model_relations` | Return dependents or dependencies for one model. |
 | `get_column_relations` | Return dependents or dependencies for one column. |
 

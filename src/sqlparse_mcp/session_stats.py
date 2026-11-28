@@ -20,6 +20,7 @@ _ARGUMENT_KEYS = {
     "get_test": ("file_path", ("test_name",)),
     "get_macro": ("file_path", ("macro_name",)),
     "get_audit": ("file_path", ("audit_name",)),
+    "get_signal": ("file_path", ("signal_name",)),
 }
 _TRACKED_TOOLS = frozenset(_ARGUMENT_KEYS)
 

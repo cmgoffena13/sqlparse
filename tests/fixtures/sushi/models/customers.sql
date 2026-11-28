@@ -5,6 +5,9 @@ MODEL (
     not_null_customer_id,
     unique_values(columns := (customer_id)),
   ],
+  signals [
+    always_ready,
+  ],
   description 'Customer grain with order amounts'
 );
 

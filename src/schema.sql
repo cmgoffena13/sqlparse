@@ -100,6 +100,23 @@ CREATE TABLE IF NOT EXISTS model_audits (
 );
 CREATE INDEX IF NOT EXISTS model_audits_model_id_index ON model_audits (model_id, audit_name);
 
+CREATE TABLE IF NOT EXISTS signals (
+    id                  INTEGER NOT NULL PRIMARY KEY,
+    file_id             INTEGER NOT NULL REFERENCES files(id),
+    name                TEXT NOT NULL,
+    line_start          INTEGER NOT NULL,
+    line_end            INTEGER NOT NULL,
+    snapshot_hash       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS signals_name_index ON signals (file_id, name);
+
+CREATE TABLE IF NOT EXISTS model_signals (
+    signal_name         TEXT NOT NULL REFERENCES signals(name),
+    model_id            INTEGER NOT NULL REFERENCES models(id),
+    PRIMARY KEY (signal_name, model_id)
+);
+CREATE INDEX IF NOT EXISTS model_signals_model_id_index ON model_signals (model_id, signal_name);
+
 CREATE TABLE IF NOT EXISTS queries (
     id                  INTEGER NOT NULL PRIMARY KEY,
     model_id            INTEGER NOT NULL REFERENCES models(id),

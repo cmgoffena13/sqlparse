@@ -79,6 +79,13 @@ def run_profile(root: Path, out: Path | None) -> int:
             totals,
             counts,
         ),
+        _wrap_accumulate(
+            context_reload,
+            "_reload_signals",
+            "context_reload._reload_signals",
+            totals,
+            counts,
+        ),
         _wrap_accumulate(sqlmesh_parser.SQLMeshParser, "sync", "parser.sync", totals, counts),
         _wrap_accumulate(
             sqlmesh_parser.SQLMeshParser,
@@ -105,6 +112,13 @@ def run_profile(root: Path, out: Path | None) -> int:
             sqlmesh_parser.SQLMeshParser,
             "_sync_audits",
             "parser._sync_audits",
+            totals,
+            counts,
+        ),
+        _wrap_accumulate(
+            sqlmesh_parser.SQLMeshParser,
+            "_sync_signals",
+            "parser._sync_signals",
             totals,
             counts,
         ),
