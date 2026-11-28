@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -5,7 +6,13 @@ from pathlib import Path
 from src.cli.commands import build_arg_parser, make_parser
 from src.db import remove_index_files
 from src.git_utils import is_git_controlled
-from src.utils import get_sqlparse_config_dir, get_version, silence_grpc_logs
+from src.utils import (
+    binary_path,
+    get_sqlparse_config_dir,
+    get_version,
+    is_compiled,
+    silence_grpc_logs,
+)
 
 
 def _require_dir(path: Path) -> Path | None:
@@ -105,6 +112,20 @@ def main() -> int:
         ok = uninstall_mcp()
         remove_skill()
         remove_index_files()
+        if is_compiled():
+            exe = binary_path()
+            old = exe.with_name(exe.name + ".old")
+            try:
+                with contextlib.suppress(OSError):
+                    old.unlink(missing_ok=True)
+                exe.replace(old)
+                with contextlib.suppress(OSError):
+                    old.unlink()
+            except OSError as exc:
+                print(f"Failed to remove binary {exe}: {exc}", file=sys.stderr)
+                ok = False
+            else:
+                print(f"Removed binary → {exe}")
         return 0 if ok else 1
     if args.command == "update":
         from src.cli.upgrade import upgrade

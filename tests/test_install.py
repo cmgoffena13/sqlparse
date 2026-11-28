@@ -215,6 +215,10 @@ def test_uninstall_removes_server_and_skill(
         "src.cli.install_mcp.run_cli_command",
         lambda command: calls.append(command),
     )
+    binary = tmp_path / "sqlparse"
+    binary.write_bytes(b"fake")
+    monkeypatch.setattr("src.app.is_compiled", lambda: True)
+    monkeypatch.setattr("src.app.binary_path", lambda: binary)
     monkeypatch.setattr(sys, "argv", ["sqlparse", "uninstall"])
 
     assert main() == 0
@@ -237,6 +241,8 @@ def test_uninstall_removes_server_and_skill(
     assert "noop" in goose_text
     assert not skill.exists()
     assert (skills / "other").is_dir()
+    assert not binary.exists()
+    assert not binary.with_name(binary.name + ".old").exists()
     assert calls == [
         ["/usr/bin/claude", "mcp", "remove", "sqlparse", "--scope", "user"],
         ["/usr/bin/claude", "mcp", "remove", "sqlparse", "--scope", "local"],
@@ -246,6 +252,7 @@ def test_uninstall_removes_server_and_skill(
     assert f"Removed mcp server config from {tmp_path / '.cursor' / 'mcp.json'}" in out
     assert f"Removed skill → {skill}" in out
     assert "Removed all index files." in out
+    assert f"Removed binary → {binary}" in out
 
 
 def test_uninstall_with_nothing_installed_exits_zero(
@@ -257,11 +264,73 @@ def test_uninstall_with_nothing_installed_exits_zero(
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr("src.cli.install_mcp.find_claude_command", lambda: None)
     monkeypatch.setattr("src.cli.install_mcp.find_gemini_command", lambda: None)
+    monkeypatch.setattr("src.app.is_compiled", lambda: False)
     monkeypatch.setattr(sys, "argv", ["sqlparse", "uninstall"])
     assert main() == 0
     out = capsys.readouterr().out
     assert "No MCP server entries found." in out
     assert "No sqlparse skill found." in out
+    assert "Removed binary" not in out
+
+
+def test_uninstall_reports_binary_removal_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "sqlparse"
+
+    class LockedBinary:
+        name = "sqlparse"
+
+        def with_name(self, name: str) -> Path:
+            return path.with_name(name)
+
+        def replace(self, _target: Path) -> Path:
+            raise OSError("busy")
+
+        def __str__(self) -> str:
+            return str(path)
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr("src.cli.install_mcp.find_claude_command", lambda: None)
+    monkeypatch.setattr("src.cli.install_mcp.find_gemini_command", lambda: None)
+    monkeypatch.setattr("src.app.is_compiled", lambda: True)
+    monkeypatch.setattr("src.app.binary_path", LockedBinary)
+    monkeypatch.setattr(sys, "argv", ["sqlparse", "uninstall"])
+    assert main() == 1
+    assert "Failed to remove binary" in capsys.readouterr().err
+
+
+def test_uninstall_keeps_old_binary_when_unlink_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    binary = tmp_path / "sqlparse"
+    binary.write_bytes(b"fake")
+    old = binary.with_name(binary.name + ".old")
+
+    real_unlink = Path.unlink
+
+    def unlink_old_fails(self: Path, missing_ok: bool = False) -> None:
+        if self == old:
+            raise OSError("busy")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr("src.cli.install_mcp.find_claude_command", lambda: None)
+    monkeypatch.setattr("src.cli.install_mcp.find_gemini_command", lambda: None)
+    monkeypatch.setattr("src.app.is_compiled", lambda: True)
+    monkeypatch.setattr("src.app.binary_path", lambda: binary)
+    monkeypatch.setattr(Path, "unlink", unlink_old_fails)
+    monkeypatch.setattr(sys, "argv", ["sqlparse", "uninstall"])
+    assert main() == 0
+    assert not binary.exists()
+    assert old.exists()
+    assert f"Removed binary → {binary}" in capsys.readouterr().out
 
 
 def test_uninstall_invalid_config_exits_one(
@@ -275,6 +344,7 @@ def test_uninstall_invalid_config_exits_one(
     (tmp_path / ".cursor" / "mcp.json").write_text("{not json", encoding="utf-8")
     monkeypatch.setattr("src.cli.install_mcp.find_claude_command", lambda: None)
     monkeypatch.setattr("src.cli.install_mcp.find_gemini_command", lambda: None)
+    monkeypatch.setattr("src.app.is_compiled", lambda: False)
     monkeypatch.setattr(sys, "argv", ["sqlparse", "uninstall"])
     assert main() == 1
     assert "Failed to uninstall sqlparse" in capsys.readouterr().err
