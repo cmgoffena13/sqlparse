@@ -21,11 +21,11 @@ def test_bare_sqlparse_prints_help(
     assert "usage:" in out
     assert "mcp" in out
     assert "init" in out
-    assert "profile" in out
     assert "install" in out
     assert "uninstall" in out
     assert "cleanup" not in out
     assert "reload" not in out
+    assert "profile" not in out
     assert "sync" not in out
 
 

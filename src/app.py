@@ -62,6 +62,15 @@ def main() -> int:
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == "reload":
         sys.argv[1] = "init"
+    if len(sys.argv) > 1 and sys.argv[1] == "profile":
+        from src.cli.commands import make_profile_parser
+        from src.cli.profile import run_profile
+
+        profile_args = make_profile_parser().parse_args(sys.argv[2:])
+        root = _require_indexable_root(profile_args.cwd)
+        if root is None:
+            return 1
+        return run_profile(root, profile_args.out)
     args = build_arg_parser()
     if args.info:
         cli_path = Path(sys.argv[0]).resolve()
@@ -76,13 +85,6 @@ def main() -> int:
         if root is None:
             return 1
         return _run_init(root)
-    if args.command == "profile":
-        from src.cli.profile import run_profile
-
-        root = _require_indexable_root(args.cwd)
-        if root is None:
-            return 1
-        return run_profile(root, args.out)
     if args.command == "install":
         from src.cli.install_mcp import install_mcp
         from src.sqlparse_mcp.skill import sync_skill

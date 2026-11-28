@@ -74,17 +74,25 @@ def make_parser() -> argparse.ArgumentParser:
         default=Path.cwd(),
         help="SQLMesh project root to initialize (default: current directory)",
     )
-    profile_parser = subparsers.add_parser(
-        "profile",
-        help="Full-index with phase timings",
+    return parser
+
+
+def make_profile_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sqlparse profile", add_help=False)
+    parser.add_argument(
+        "-h",
+        "--help",
+        action="help",
+        default=argparse.SUPPRESS,
+        help="Show this help message and exit",
     )
-    profile_parser.add_argument(
+    parser.add_argument(
         "--cwd",
         type=Path,
         default=Path.cwd(),
         help="SQLMesh project root to index (default: current directory)",
     )
-    profile_parser.add_argument(
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
