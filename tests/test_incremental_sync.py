@@ -171,6 +171,46 @@ def test_read_model_file_cache_clears_between_process_passes(tmp_path: Path) -> 
     assert read_model_file(str(path)) == "second\n"
 
 
+def test_incremental_macro_edit_extracts_dependent_models_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        config_paths: list[str] = []
+        real_config_lines = model_utils.model_config_lines
+
+        def tracking_config_lines(model: Model) -> tuple[int, int]:
+            config_paths.append(str(model._path))
+            return real_config_lines(model)
+
+        monkeypatch.setattr(model_utils, "model_config_lines", tracking_config_lines)
+        monkeypatch.setattr(
+            "src.parse.sqlmesh_parser.model_config_lines",
+            tracking_config_lines,
+        )
+        macro = root / "macros" / "cents_to_dollars.sql"
+        text = macro.read_text(encoding="utf-8")
+        macro.write_text(
+            text.replace("/ 100", "/ 100.0", 1)
+            if "/ 100.0" not in text
+            else text.replace("/ 100.0", "/ 100", 1),
+            encoding="utf-8",
+        )
+        time.sleep(0.01)
+        config_paths.clear()
+        processor.process()
+        assert processor.files_indexed == 1
+        customers = root / "models" / "customers.sql"
+        assert config_paths == [str(customers)]
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_processor_clears_file_cache_each_process(tmp_path: Path) -> None:
     root = tmp_path / "sushi"
     shutil.copytree(FIXTURE_PROJECT, root)

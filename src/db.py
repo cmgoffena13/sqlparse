@@ -395,6 +395,30 @@ class ProjectDB:
             for row in cursor
         }
 
+    def model_paths_for_macro_files(self, relative_paths: list[str]) -> list[str]:
+        paths: list[str] = []
+        if relative_paths:
+            placeholders = ",".join(["?"] * len(relative_paths))
+            rows = self.fetch(
+                f"""
+                SELECT DISTINCT model_files.path AS path
+                FROM model_macros
+                INNER JOIN macros
+                    ON macros.name = model_macros.macro_name
+                INNER JOIN files AS macro_files
+                    ON macro_files.id = macros.file_id
+                INNER JOIN models
+                    ON models.id = model_macros.model_id
+                INNER JOIN files AS model_files
+                    ON model_files.id = models.file_id
+                WHERE macro_files.path IN ({placeholders})
+                ORDER BY model_files.path
+                """,  # noqa: S608
+                tuple(relative_paths),
+            )
+            paths = [str(row["path"]) for row in rows]
+        return paths
+
     def delete_model_macros(self, model_macros: dict[str, ModelMacroSnapshot]) -> None:
         rows = [
             (row["macro_name"], row["model_id"], row["query_id"])

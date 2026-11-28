@@ -1,22 +1,18 @@
 from pathlib import Path
+from typing import cast
 
 from sqlmesh.core import constants as sqlmesh_constants
+from sqlmesh.core.audit import ModelAudit
 from sqlmesh.core.context import Context
 from sqlmesh.core.loader import Loader, SqlMeshLoader
 from sqlmesh.core.model import Model
 from sqlmesh.core.model.schema import update_model_schemas
-from sqlmesh.utils import sys_path
+from sqlmesh.core.signal import signal
+from sqlmesh.utils import UniqueKeyDict, sys_path
 from sqlmesh.utils.dag import DAG
+from sqlmesh.utils.jinja import JinjaMacroRegistry
 
-
-def _is_test_relative(relative_to_config: str) -> bool:
-    parts = relative_to_config.split("/")
-    name = parts[-1]
-    return (
-        parts[0] == sqlmesh_constants.TESTS
-        or (name.startswith("test_") and name.endswith((".yaml", ".yml")))
-        or name.endswith(("_test.yaml", "_test.yml"))
-    )
+from src.db import ProjectDB
 
 
 def _config_roots(context: Context) -> list[Path]:
@@ -39,21 +35,28 @@ def _path_kind(absolute: Path, config_roots: list[Path]) -> str:
     if config_root is not None:
         relative = absolute.relative_to(config_root).as_posix()
         top = relative.split("/", 1)[0]
-        if _is_test_relative(relative):
+        if top == sqlmesh_constants.TESTS and relative.endswith((".yaml", ".yml")):
             kind = "test"
         elif top == sqlmesh_constants.MODELS and relative.endswith((".sql", ".py")):
-            kind = "incremental"
+            kind = "model"
+        elif top == sqlmesh_constants.AUDITS and relative.endswith(".sql"):
+            kind = "audit"
+        elif top == sqlmesh_constants.MACROS and relative.endswith((".sql", ".py")):
+            kind = "macro"
     return kind
 
 
-def classify_reload_mode(
+def _classify_paths(
     changed_paths: set[str],
     deleted_paths: set[str],
     *,
     root: Path,
     config_roots: list[Path],
-) -> str:
+) -> tuple[str, list[str], list[str], bool]:
     mode = "none"
+    model_paths: list[str] = []
+    macro_paths: list[str] = []
+    reload_audits = False
     workspace = root.resolve()
     for relative_path in changed_paths | deleted_paths:
         kind = _path_kind((workspace / relative_path).resolve(), config_roots)
@@ -62,9 +65,14 @@ def classify_reload_mode(
         if kind == "full":
             mode = "full"
             break
-        if kind == "incremental":
-            mode = "incremental"
-    return mode
+        mode = "incremental"
+        if kind == "model":
+            model_paths.append(relative_path)
+        elif kind == "macro":
+            macro_paths.append(relative_path)
+        else:
+            reload_audits = True
+    return mode, model_paths, macro_paths, reload_audits
 
 
 def reload_context(
@@ -72,9 +80,10 @@ def reload_context(
     root: Path,
     changed_paths: set[str],
     deleted_paths: set[str],
+    db: ProjectDB,
 ) -> bool:
     roots = _config_roots(context)
-    mode = classify_reload_mode(
+    mode, model_paths, macro_paths, reload_audits = _classify_paths(
         changed_paths,
         deleted_paths,
         root=root,
@@ -85,18 +94,59 @@ def reload_context(
         context.load(update_schemas=True)
         reloaded = True
     elif mode == "incremental":
-        workspace = root.resolve()
-        model_paths = [
-            relative
-            for relative in changed_paths | deleted_paths
-            if _path_kind((workspace / relative).resolve(), roots) == "incremental"
-        ]
-        incremental_model_reload(context, root, model_paths)
+        if macro_paths:
+            _reload_macros(context)
+            for path in db.model_paths_for_macro_files(macro_paths):
+                if path not in model_paths:
+                    model_paths.append(path)
+        if model_paths:
+            incremental_model_reload(context, root, model_paths)
+        if reload_audits:
+            _reload_audits(context)
         reloaded = True
     return reloaded
 
 
 def incremental_model_reload(context: Context, root: Path, relative_paths: list[str]) -> None:
+    existing, deleted = _split_existing_deleted(root, relative_paths)
+    refreshed: list[Model] = []
+    by_loader = _group_by_loader(context, existing)
+    for loader, paths in by_loader.items():
+        sql_loader = cast(SqlMeshLoader, loader)
+        refreshed.extend(
+            _reload_model_paths(context, sql_loader, paths, sql_loader._load_signals())
+        )
+    if deleted:
+        _drop_models_for_paths(context, deleted)
+    _rebuild_dag_and_schemas(context, refreshed)
+
+
+def _reload_macros(context: Context) -> None:
+    context._macros.clear()
+    context._jinja_macros = JinjaMacroRegistry()
+    for loader in context._loaders:
+        if isinstance(loader, SqlMeshLoader):
+            with sys_path(loader.config_path):
+                macros, jinja_macros = loader._load_scripts()
+            context._macros.update(macros)
+            context._jinja_macros = context._jinja_macros.merge(jinja_macros)
+
+
+def _reload_audits(context: Context) -> None:
+    context._audits.clear()
+    context._standalone_audits.clear()
+    for loader in context._loaders:
+        if isinstance(loader, SqlMeshLoader):
+            with sys_path(loader.config_path):
+                loaded = loader._load_audits(context._macros, context._jinja_macros)
+            for name, audit in loaded.items():
+                if isinstance(audit, ModelAudit):
+                    context._audits[name] = audit
+                else:
+                    context._standalone_audits[name] = audit
+
+
+def _split_existing_deleted(root: Path, relative_paths: list[str]) -> tuple[list[Path], list[Path]]:
     existing: list[Path] = []
     deleted: list[Path] = []
     for relative in relative_paths:
@@ -105,27 +155,19 @@ def incremental_model_reload(context: Context, root: Path, relative_paths: list[
             existing.append(absolute)
         else:
             deleted.append(absolute)
-    refreshed: list[Model] = []
+    return existing, deleted
+
+
+def _group_by_loader(context: Context, paths: list[Path]) -> dict[Loader, list[Path]]:
     by_loader: dict[Loader, list[Path]] = {}
-    missing_loader = False
-    for path in existing:
+    for path in paths:
         loader = _loader_for_path(context, path)
-        if loader is None:
-            missing_loader = True
-            break
         by_loader.setdefault(loader, []).append(path)
-    if missing_loader:
-        context.load(update_schemas=True)
-    else:
-        for loader, paths in by_loader.items():
-            refreshed.extend(_reload_model_paths(context, loader, paths))
-        if deleted:
-            _drop_models_for_paths(context, deleted)
-        _rebuild_dag_and_schemas(context, refreshed)
+    return by_loader
 
 
-def _loader_for_path(context: Context, path: Path) -> Loader | None:
-    matched: Loader | None = None
+def _loader_for_path(context: Context, path: Path) -> Loader:
+    matched = context._loaders[0]
     matched_depth = -1
     for loader in context._loaders:
         config = Path(loader.config_path).resolve()
@@ -156,46 +198,47 @@ def _loader_native_paths(loader: SqlMeshLoader, paths: list[Path]) -> set[Path]:
     return native
 
 
-def _reload_model_paths(context: Context, loader: Loader, paths: list[Path]) -> list[Model]:
-    loaded_models: list[Model] = []
-    if isinstance(loader, SqlMeshLoader):
-        signals = loader._load_signals()
-        selected = _loader_native_paths(loader, paths)
-        sql_paths = {path for path in selected if path.suffix == ".sql"}
-        python_paths = {path for path in selected if path.suffix == ".py"}
-        loaded: dict[str, Model] = {}
-        with sys_path(loader.config_path):
-            if sql_paths:
-                cache = SqlMeshLoader._Cache(loader, loader.config_path)
-                loaded.update(
-                    loader._load_sql_models(
-                        context._macros,
-                        context._jinja_macros,
-                        context._audits,
-                        signals,
-                        cache,
-                        context.gateway,
-                        selected_paths=sql_paths,
-                    )
+def _reload_model_paths(
+    context: Context,
+    loader: SqlMeshLoader,
+    paths: list[Path],
+    signals: UniqueKeyDict[str, signal],
+) -> list[Model]:
+    selected = _loader_native_paths(loader, paths)
+    sql_paths = {path for path in selected if path.suffix == ".sql"}
+    python_paths = {path for path in selected if path.suffix == ".py"}
+    loaded: dict[str, Model] = {}
+    with sys_path(loader.config_path):
+        if sql_paths:
+            cache = SqlMeshLoader._Cache(loader, loader.config_path)
+            loaded.update(
+                loader._load_sql_models(
+                    context._macros,
+                    context._jinja_macros,
+                    context._audits,
+                    signals,
+                    cache,
+                    context.gateway,
+                    selected_paths=sql_paths,
                 )
-            if python_paths:
-                loaded.update(
-                    loader._load_python_models(
-                        context._macros,
-                        context._jinja_macros,
-                        context._audits,
-                        signals,
-                        selected_paths=python_paths,
-                    )
+            )
+        if python_paths:
+            loaded.update(
+                loader._load_python_models(
+                    context._macros,
+                    context._jinja_macros,
+                    context._audits,
+                    signals,
+                    selected_paths=python_paths,
                 )
-        path_set = {path.resolve() for path in paths}
-        for model in list(context._models.values()):
-            model_path = model._path
-            if model_path is not None and Path(str(model_path)).resolve() in path_set:
-                del context._models[model.fqn]
-        context._models.update(loaded)
-        loaded_models = list(loaded.values())
-    return loaded_models
+            )
+    path_set = {path.resolve() for path in paths}
+    for model in list(context._models.values()):
+        model_path = model._path
+        if model_path is not None and Path(str(model_path)).resolve() in path_set:
+            del context._models[model.fqn]
+    context._models.update(loaded)
+    return list(loaded.values())
 
 
 def _rebuild_dag_and_schemas(context: Context, refreshed: list[Model]) -> None:

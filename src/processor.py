@@ -289,6 +289,7 @@ class ProjectProcessor:
                 self.root,
                 self.changed_paths,
                 deleted_paths,
+                self.db,
             )
         models_indexed = 0
         if reloaded or full or self.files_indexed or deleted:

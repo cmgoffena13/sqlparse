@@ -4,14 +4,23 @@ from typing import cast
 
 import pytest
 from sqlmesh.core.context import Context
+from sqlmesh.core.loader import SqlMeshLoader
+from sqlmesh.core.macros import MacroRegistry
+from sqlmesh.core.model import Model
+from sqlmesh.core.model.schema import update_model_schemas
+from sqlmesh.utils import UniqueKeyDict
+from sqlmesh.utils.dag import DAG
+from sqlmesh.utils.jinja import JinjaMacroRegistry
 
-from src.parse.context_reload import classify_reload_mode, reload_context
+from src.db import ProjectDB
+from src.parse.context_reload import _classify_paths, reload_context
 from src.parse.parse_utils import project_cwd
 from src.parse.sqlmesh_utils import install_parse_only_engine_support
+from src.processor import ProjectProcessor
 from tests.conftest import FIXTURE_PROJECT
 
 
-def test_classify_reload_mode_uses_config_roots(tmp_path: Path) -> None:
+def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     root = tmp_path / "workspace"
     nested = root / "nested"
     nested.mkdir(parents=True)
@@ -21,48 +30,57 @@ def test_classify_reload_mode_uses_config_roots(tmp_path: Path) -> None:
     (root / "docs" / "models").mkdir(parents=True)
     roots = [nested.resolve(), root.resolve()]
     assert (
-        classify_reload_mode(
+        _classify_paths(
             {"models/customers.sql"},
             set(),
             root=root,
             config_roots=roots,
-        )
+        )[0]
         == "incremental"
     )
     assert (
-        classify_reload_mode(
+        _classify_paths(
             {"models/waiters.py"},
             set(),
             root=root,
             config_roots=roots,
-        )
+        )[0]
         == "incremental"
     )
     assert (
-        classify_reload_mode(
+        _classify_paths(
             {"nested/macros/identity.py"},
             set(),
             root=root,
             config_roots=roots,
-        )
-        == "full"
+        )[0]
+        == "incremental"
     )
     assert (
-        classify_reload_mode(
+        _classify_paths(
+            {"audits/not_null_customer_id.sql"},
+            set(),
+            root=root,
+            config_roots=roots,
+        )[0]
+        == "incremental"
+    )
+    assert (
+        _classify_paths(
             {"docs/models/notes.sql"},
             set(),
             root=root,
             config_roots=roots,
-        )
+        )[0]
         == "full"
     )
     assert (
-        classify_reload_mode(
+        _classify_paths(
             {"nested/tests/test_orders.yaml"},
             set(),
             root=root,
             config_roots=roots,
-        )
+        )[0]
         == "none"
     )
 
@@ -99,10 +117,14 @@ def test_reload_context_model_sql_skips_full_load(
         )
 
     monkeypatch.setattr(Context, "load", tracking_load)
-    with project_cwd(root):
-        assert reload_context(context, root, {"models/customers.sql"}, set()) is True
-    assert load_calls["count"] == 0
-    assert len(context.models) >= 1
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert reload_context(context, root, {"models/customers.sql"}, set(), db) is True
+        assert load_calls["count"] == 0
+        assert len(context.models) >= 1
+    finally:
+        db.close()
 
 
 def test_reload_context_python_model_skips_full_load(
@@ -137,13 +159,17 @@ def test_reload_context_python_model_skips_full_load(
         )
 
     monkeypatch.setattr(Context, "load", tracking_load)
-    with project_cwd(root):
-        assert reload_context(context, root, {"models/waiters.py"}, set()) is True
-    assert load_calls["count"] == 0
-    assert any("waiters" in name for name in context.models)
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert reload_context(context, root, {"models/waiters.py"}, set(), db) is True
+        assert load_calls["count"] == 0
+        assert any("waiters" in name for name in context.models)
+    finally:
+        db.close()
 
 
-def test_reload_context_macro_change_uses_full_load(
+def test_reload_context_audit_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -152,6 +178,8 @@ def test_reload_context_macro_change_uses_full_load(
     with project_cwd(root):
         context = Context(paths=root, load=False)
         context.load(update_schemas=True)
+    audit = root / "audits" / "not_null_customer_id.sql"
+    audit.write_text(audit.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8")
     load_calls = {"count": 0}
     real_load = Context.load
 
@@ -173,9 +201,70 @@ def test_reload_context_macro_change_uses_full_load(
         )
 
     monkeypatch.setattr(Context, "load", tracking_load)
+    audit_loads = {"count": 0}
+    real_load_audits = SqlMeshLoader._load_audits
+
+    def tracking_load_audits(
+        self: SqlMeshLoader, macros: MacroRegistry, jinja_macros: JinjaMacroRegistry
+    ) -> object:
+        audit_loads["count"] += 1
+        return real_load_audits(self, macros, jinja_macros)
+
+    monkeypatch.setattr(SqlMeshLoader, "_load_audits", tracking_load_audits)
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert (
+                reload_context(context, root, {"audits/not_null_customer_id.sql"}, set(), db)
+                is True
+            )
+        assert load_calls["count"] == 0
+        assert audit_loads["count"] >= 1
+        assert "not_null_customer_id" in context._audits
+    finally:
+        db.close()
+
+
+def test_reload_context_macro_skips_full_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
     with project_cwd(root):
-        assert reload_context(context, root, {"macros/identity.py"}, set()) is True
-    assert load_calls["count"] == 1
+        context = Context(paths=root, load=False)
+        context.load(update_schemas=True)
+    macro = root / "macros" / "identity.py"
+    macro.write_text(macro.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8")
+    load_calls = {"count": 0}
+    real_load = Context.load
+
+    def tracking_load(
+        self: Context,
+        update_schemas: bool = True,
+        model_fqns: set[str] | None = None,
+        use_project_index: bool = False,
+    ) -> Context:
+        load_calls["count"] += 1
+        return cast(
+            Context,
+            real_load(
+                self,
+                update_schemas=update_schemas,
+                model_fqns=model_fqns,
+                use_project_index=use_project_index,
+            ),
+        )
+
+    monkeypatch.setattr(Context, "load", tracking_load)
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert reload_context(context, root, {"macros/identity.py"}, set(), db) is True
+        assert load_calls["count"] == 0
+        assert "identity" in context._macros
+    finally:
+        db.close()
 
 
 def test_reload_context_tests_only_skips_context(
@@ -209,7 +298,91 @@ def test_reload_context_tests_only_skips_context(
 
     monkeypatch.setattr(Context, "load", tracking_load)
     before = set(context.models)
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert reload_context(context, root, {"tests/test_orders.yaml"}, set(), db) is False
+        assert load_calls["count"] == 0
+        assert set(context.models) == before
+    finally:
+        db.close()
+
+
+def test_reload_context_macro_and_model_rebuilds_schemas_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        context = processor.parser.context
+        schema_calls = {"count": 0}
+        real_update = update_model_schemas
+
+        def tracking_update(
+            dag: DAG[str], models: UniqueKeyDict[str, Model], cache_dir: Path
+        ) -> None:
+            schema_calls["count"] += 1
+            real_update(dag, models, cache_dir)
+
+        monkeypatch.setattr(
+            "src.parse.context_reload.update_model_schemas",
+            tracking_update,
+        )
+        customers = root / "models" / "customers.sql"
+        customers.write_text(
+            customers.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8"
+        )
+        macro = root / "macros" / "cents_to_dollars.sql"
+        macro.write_text(
+            macro.read_text(encoding="utf-8").replace("/ 100", "/ 100.0", 1),
+            encoding="utf-8",
+        )
+        with project_cwd(root):
+            assert (
+                reload_context(
+                    context,
+                    root,
+                    {"models/customers.sql", "macros/cents_to_dollars.sql"},
+                    set(),
+                    db,
+                )
+                is True
+            )
+        assert schema_calls["count"] == 1
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_reload_context_model_loads_signals_once_per_loader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
     with project_cwd(root):
-        assert reload_context(context, root, {"tests/test_orders.yaml"}, set()) is False
-    assert load_calls["count"] == 0
-    assert set(context.models) == before
+        context = Context(paths=root, load=False)
+        context.load(update_schemas=True)
+    signal_calls = {"count": 0}
+    real_load_signals = SqlMeshLoader._load_signals
+
+    def tracking_load_signals(self: SqlMeshLoader) -> object:
+        signal_calls["count"] += 1
+        return real_load_signals(self)
+
+    monkeypatch.setattr(SqlMeshLoader, "_load_signals", tracking_load_signals)
+    customers = root / "models" / "customers.sql"
+    customers.write_text(customers.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8")
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            reload_context(context, root, {"models/customers.sql"}, set(), db)
+        assert signal_calls["count"] == len(
+            [loader for loader in context._loaders if isinstance(loader, SqlMeshLoader)]
+        )
+    finally:
+        db.close()
