@@ -19,10 +19,13 @@ def test_bare_sqlparse_prints_help(
     out = capsys.readouterr().out
     assert help_banner() in out
     assert "usage:" in out
-    assert "mcp" in out
-    assert "init" in out
-    assert "install" in out
-    assert "uninstall" in out
+    assert (
+        out.index("install")
+        < out.index("uninstall")
+        < out.index("update")
+        < out.index("init")
+        < out.index("mcp")
+    )
     assert "cleanup" not in out
     assert "reload" not in out
     assert "profile" not in out

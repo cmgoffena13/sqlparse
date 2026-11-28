@@ -45,7 +45,7 @@ def make_parser() -> argparse.ArgumentParser:
     )
     subparsers.add_parser(
         "uninstall",
-        help="Remove the sqlparse MCP server, skill, and indexes",
+        help="Remove the sqlparse MCP server, skill, indexes, and binary",
     )
     update_parser = subparsers.add_parser(
         "update",
@@ -57,13 +57,6 @@ def make_parser() -> argparse.ArgumentParser:
         default=None,
         help="Release to install (e.g. 0.12.0 or v0.12.0); default is latest",
     )
-    mcp_parser = subparsers.add_parser("mcp", help="Start the MCP server")
-    mcp_parser.add_argument(
-        "--cwd",
-        type=Path,
-        default=Path.cwd(),
-        help="SQLMesh project root to index (default: current directory)",
-    )
     init_parser = subparsers.add_parser(
         "init",
         help="Fully index the workspace",
@@ -73,6 +66,13 @@ def make_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path.cwd(),
         help="SQLMesh project root to initialize (default: current directory)",
+    )
+    mcp_parser = subparsers.add_parser("mcp", help="Start the MCP server")
+    mcp_parser.add_argument(
+        "--cwd",
+        type=Path,
+        default=Path.cwd(),
+        help="SQLMesh project root to index (default: current directory)",
     )
     return parser
 
