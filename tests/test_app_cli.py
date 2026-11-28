@@ -24,6 +24,7 @@ def test_bare_sqlparse_prints_help(
     assert "profile" in out
     assert "install" in out
     assert "uninstall" in out
+    assert "cleanup" not in out
     assert "sync" not in out
 
 
@@ -147,18 +148,34 @@ def test_mcp_starts_against_the_fixture(
         os.chdir(origin)
 
 
-def test_cleanup_removes_an_orphan_index(
+def test_mcp_startup_removes_an_orphan_index(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
+    import asyncio
+
+    from src.sqlparse_mcp.server import _lifespan, mcp
+    from src.utils import db_path_for_index_root
+
     project = tmp_path / "proj"
     shutil.copytree(FIXTURE_PROJECT, project)
     monkeypatch.setattr(sys, "argv", ["sqlparse", "reload", "--cwd", str(project)])
     assert main() == 0
+    index_path = db_path_for_index_root(project.resolve())
+    assert index_path.is_file()
     shutil.rmtree(project)
-    monkeypatch.setattr(sys, "argv", ["sqlparse", "cleanup"])
-    assert main() == 0
-    assert "Removing index" in capsys.readouterr().out
-    assert main() == 0
-    assert "No orphan indexes found." in capsys.readouterr().out
+    capsys.readouterr()
+    monkeypatch.setenv("SQLPARSE_WORKSPACE", str(tmp_path / "empty"))
+    (tmp_path / "empty").mkdir()
+
+    async def run() -> None:
+        async with _lifespan(mcp):
+            pass
+
+    asyncio.run(run())
+    captured = capsys.readouterr()
+    assert "Removing index" in captured.err
+    assert not index_path.is_file()
+    asyncio.run(run())
+    assert "Removing index" not in capsys.readouterr().err

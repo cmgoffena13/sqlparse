@@ -1,4 +1,5 @@
 import sqlite3
+import sys
 from pathlib import Path
 from typing import TypedDict
 
@@ -175,11 +176,9 @@ def cleanup_orphan_indexes() -> list[Path]:
     removed: list[Path] = []
     for db_file, root in index_workspace_paths():
         if not root.is_dir():
-            print(f"Removing index for missing workspace {root}")
+            print(f"Removing index for missing workspace {root}", file=sys.stderr)
             _remove_db_sidecars(db_file)
             removed.append(db_file)
-    if not removed:
-        print("No orphan indexes found.")
     return removed
 
 

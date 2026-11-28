@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from fastmcp import Context, FastMCP
 
-from src.db import ProjectDB
+from src.db import ProjectDB, cleanup_orphan_indexes
 from src.parse.parse_utils import is_sqlmesh_project
 from src.processor import ProjectProcessor
 from src.sqlparse_mcp.audit import get_audit as run_get_audit
@@ -46,6 +46,7 @@ def index_root() -> Path:
 @asynccontextmanager
 async def _lifespan(_app: FastMCP) -> AsyncGenerator[dict[str, Any]]:
     get_sqlparse_config_dir()
+    cleanup_orphan_indexes()
     root = index_root()
     db = ProjectDB(root) if is_sqlmesh_project(root) else None
     processor = ProjectProcessor(db, root) if db is not None else None
