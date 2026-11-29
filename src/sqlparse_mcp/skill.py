@@ -15,17 +15,23 @@ _SKILL_BODY = """\
  - If ``workspace://sqlparse/root`` does not match the project, STOP IMMEDIATELY.
     - Inform the user to restart the sqlparse MCP server.
 
-# Query Input
+# TOOL INPUT RULES
+
+## Catalog
+ - Omitting the catalog name from tool calls, data model names, or column names
+   implies the project's default catalog.
+ - The default catalog name is omitted from data model names and column names.
+
+## Model
+ - ``target`` is the model name or model file path.
+    - Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
+
+## Query
  - Query names are prefixed with ``$``. 
  - A single ``$`` is the final output query of the model.
  - Model Config is treated as a query and called ``$CONFIG``.
  - EXTERNAL models have an $EXTERNAL placeholder value for query text.
  - Ex. ``$``, ``$cte_name``, or ``$CONFIG``.
-
-# Catalog Input
- - Omitting the catalog name from tool calls, data model names, or column names
-   implies the project's default catalog.
- - The default catalog name is omitted from data model names and column names.
 
 # INSTRUCTIONS
 

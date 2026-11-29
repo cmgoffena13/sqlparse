@@ -34,7 +34,6 @@ sqlparse tools read an up-to-date view of a SQLMesh project.
 
 Utilize the ``sqlparse`` skill for guided exploration workflows.
 Use the ``skill://sqlparse/SKILL.md`` resource if the skill is not found.
-Read ``workspace://sqlparse/root`` when the indexed tree may not match the project.
 """
 
 
@@ -134,17 +133,13 @@ def list_catalogs(ctx: Context) -> str:
 
 @mcp.tool()
 def list_schemas(ctx: Context, catalog: str | None = None) -> str:
-    """
-    Return schema names in one catalog with table counts.
-    """
+    """Return schema names in one catalog with table counts."""
     return _processor(ctx).run_query(lambda db: run_list_schemas(db, catalog))
 
 
 @mcp.tool()
 def list_models(ctx: Context, schema: str, catalog: str | None = None) -> str:
-    """
-    Return the model names in one schema.
-    """
+    """Return the model names in one schema."""
     return _processor(ctx).run_query(lambda db: run_list_models(db, schema, catalog))
 
 
@@ -163,9 +158,6 @@ def get_directory_tree(ctx: Context, directory_path: str | None = None) -> str:
 def get_model(ctx: Context, target: str) -> str:
     """
     Return a model's SQL tree and relevant references.
-
-    Target can be a model name or model file path.
-    Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
 
     SQL TREE LEGEND:
      - Join Statements = J
@@ -186,25 +178,13 @@ def get_model(ctx: Context, target: str) -> str:
 def get_query(
     ctx: Context, target: str, query_name: str | None = None, render: bool = False
 ) -> str:
-    """
-    Return a query's definition.
-
-    Target can be a model name or model file path.
-    Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
-
-    Enable ``render`` to render the SQL and the query's macros.
-    """
+    """Return a query's definition. Enable ``render`` to render the SQL and the query's macros."""
     return _processor(ctx).run_query(lambda db: run_get_query(db, target, query_name, render))
 
 
 @mcp.tool()
 def get_query_schema(ctx: Context, target: str, query_name: str | None = None) -> str:
-    """
-    Return a query's output schema. Columns, data types, and constraints.
-
-    Target can be a model name or model file path.
-    Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
-    """
+    """Return a query's output schema. Columns, data types, and constraints."""
     return _processor(ctx).run_query(lambda db: run_get_query_schema(db, target, query_name))
 
 
@@ -216,7 +196,7 @@ def get_span_at_lines(
     end_line: int | None = None,
 ) -> str:
     """
-    Return the query, audit, macro, or test that contains ``start_line`` through ``end_line``.
+    Return the SQLMesh element that contains ``start_line`` through ``end_line``.
 
     ``end_line`` defaults to ``start_line`` if not provided.
 
@@ -230,9 +210,7 @@ def get_span_at_lines(
 
 @mcp.tool()
 def get_test(ctx: Context, file_path: str, test_name: str) -> str:
-    """
-    Return a test definition.
-    """
+    """Return a test definition."""
     return _processor(ctx).run_query(lambda db: run_get_test(db, file_path, test_name))
 
 
@@ -240,9 +218,7 @@ def get_test(ctx: Context, file_path: str, test_name: str) -> str:
 def get_macro(
     ctx: Context, file_path: str, macro_name: str, include_query_refs: bool = False
 ) -> str:
-    """
-    Return a macro's definition.
-    """
+    """Return a macro's definition."""
     return _processor(ctx).run_query(
         lambda db: run_get_macro(db, file_path, macro_name, include_query_refs)
     )
@@ -252,9 +228,7 @@ def get_macro(
 def get_audit(
     ctx: Context, file_path: str, audit_name: str, include_model_refs: bool = False
 ) -> str:
-    """
-    Return an audit's definition.
-    """
+    """Return an audit's definition."""
     return _processor(ctx).run_query(
         lambda db: run_get_audit(db, file_path, audit_name, include_model_refs)
     )
@@ -264,9 +238,7 @@ def get_audit(
 def get_signal(
     ctx: Context, file_path: str, signal_name: str, include_model_refs: bool = False
 ) -> str:
-    """
-    Return a signal's definition.
-    """
+    """Return a signal's definition."""
     return _processor(ctx).run_query(
         lambda db: run_get_signal(db, file_path, signal_name, include_model_refs)
     )
@@ -276,9 +248,7 @@ def get_signal(
 def get_materialization(
     ctx: Context, file_path: str, materialization_name: str, include_model_refs: bool = False
 ) -> str:
-    """
-    Return a materialization's definition.
-    """
+    """Return a materialization's definition."""
     return _processor(ctx).run_query(
         lambda db: run_get_materialization(db, file_path, materialization_name, include_model_refs)
     )
