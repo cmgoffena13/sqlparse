@@ -1,7 +1,7 @@
 from sqlmesh.core import constants as sqlmesh_constants
 
 
-def language(file_extension: str) -> str | None:
+def language_for_extension(file_extension: str) -> str | None:
     languages = {
         ".py": "python",
         ".yml": "yaml",

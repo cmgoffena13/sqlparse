@@ -20,9 +20,7 @@ from src.processor_utils import (
     file_path_is_seed,
     file_path_is_test,
     join_rel,
-)
-from src.processor_utils import (
-    language as language_for_extension,
+    language_for_extension,
 )
 
 T = TypeVar("T")
