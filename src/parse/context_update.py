@@ -135,6 +135,7 @@ def update_context(
     changed_paths: set[str],
     deleted_paths: set[str],
     db: ProjectDB,
+    refreshed_paths: list[str] | None = None,
 ) -> bool:
     roots = _config_roots(context)
     (
@@ -181,6 +182,11 @@ def update_context(
                 _rebuild_dag_and_schemas(context, [], set(), True)
         if model_paths:
             incremental_model_update(context, root, model_paths)
+        if refreshed_paths is not None:
+            refreshed_paths.extend(model_paths)
+            for relative_path in changed_paths | deleted_paths:
+                if _path_kind((root / relative_path).resolve(), roots) == "external":
+                    refreshed_paths.append(relative_path)
         updated = True
     return updated
 

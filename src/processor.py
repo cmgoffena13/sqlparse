@@ -283,6 +283,7 @@ class ProjectProcessor:
         self.directories_snapshot = {
             path: meta for path, meta in self.directories_snapshot.items() if meta["seen"]
         }
+        refreshed_model_paths: list[str] = []
         with project_cwd(self.root):
             updated = context_update.update_context(
                 self.parser.context,
@@ -290,6 +291,7 @@ class ProjectProcessor:
                 self.changed_paths,
                 deleted_paths,
                 self.db,
+                refreshed_model_paths,
             )
         models_indexed = 0
         if updated or full or self.files_indexed or deleted:
@@ -298,6 +300,7 @@ class ProjectProcessor:
             sync_audits = full
             sync_signals = full
             sync_materializations = full
+            sync_all_models = full
             for relative_path in touched:
                 kind = context_update._path_kind((self.root / relative_path).resolve(), roots)
                 if kind == "macro":
@@ -309,6 +312,7 @@ class ProjectProcessor:
                 elif kind == "materialization":
                     sync_materializations = True
                 elif kind == "full":
+                    sync_all_models = True
                     sync_macros = True
                     sync_audits = True
                     sync_signals = True
@@ -324,6 +328,7 @@ class ProjectProcessor:
                 sync_audits=sync_audits,
                 sync_signals=sync_signals,
                 sync_materializations=sync_materializations,
+                refreshed_model_paths=None if sync_all_models else set(refreshed_model_paths),
             )
 
         duration_ms = round((time.perf_counter() - start_time) * 1000)

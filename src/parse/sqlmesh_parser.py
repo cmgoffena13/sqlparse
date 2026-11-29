@@ -139,6 +139,7 @@ class SQLMeshParser:
         sync_audits: bool = True,
         sync_signals: bool = True,
         sync_materializations: bool = True,
+        refreshed_model_paths: set[str] | None = None,
     ) -> int:
         projects_snapshot = self.db.get_projects_snapshot()
         gateways_snapshot = self.db.get_project_gateways_snapshot()
@@ -149,7 +150,7 @@ class SQLMeshParser:
         materializations_snapshot, known_materializations = self._prepare_materializations(
             files_snapshot, sync_materializations
         )
-        models_snapshot, extracted_models = self._sync_models(files_snapshot)
+        models_snapshot, extracted_models = self._sync_models(files_snapshot, refreshed_model_paths)
         extracted_ids = [
             models_snapshot[model_qualified_name(model)]["id"] for model in extracted_models
         ]
@@ -271,13 +272,23 @@ class SQLMeshParser:
         return materializations_snapshot, known_materializations
 
     def _sync_models(
-        self, files_snapshot: dict[str, FileSnapshot]
+        self,
+        files_snapshot: dict[str, FileSnapshot],
+        refreshed_paths: set[str] | None,
     ) -> tuple[dict[str, ModelSnapshot], list[Model]]:
         models_snapshot = self.db.get_models_snapshot()
         extracted_models: list[Model] = []
-        for model in self.context.models.values():
-            need_extract = self._sync_model(model, files_snapshot, models_snapshot)
-            if need_extract:
+        pending = list(self.context.models.values())
+        if refreshed_paths is not None:
+            live_names = {model_qualified_name(model) for model in pending}
+            pending = [
+                model for model in pending if self._model_relative_path(model) in refreshed_paths
+            ]
+            for name, row in models_snapshot.items():
+                if name in live_names:
+                    row["seen"] = True
+        for model in pending:
+            if self._sync_model(model, files_snapshot, models_snapshot):
                 extracted_models.append(model)
         return models_snapshot, extracted_models
 
@@ -1370,6 +1381,15 @@ class SQLMeshParser:
                     "column_id": column_id,
                     "seen": True,
                 }
+
+    def _model_relative_path(self, model: Model) -> str | None:
+        model_path = model._path
+        relative = None
+        if model_path is not None:
+            resolved = Path(str(model_path)).resolve()
+            if resolved.is_relative_to(self.root):
+                relative = resolved.relative_to(self.root).as_posix()
+        return relative
 
     def _file_id(self, path: Path, files_snapshot: dict[str, FileSnapshot]) -> int:
         relative = path.resolve().relative_to(self.root).as_posix()

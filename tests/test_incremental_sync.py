@@ -5,10 +5,11 @@ from pathlib import Path
 import pytest
 from sqlmesh.core.model import Model
 
-from src.db import ProjectDB
+from src.db import FileSnapshot, ModelSnapshot, ProjectDB
 from src.parse import model_utils
 from src.parse import test_utils as parse_test_utils
 from src.parse.model_utils import clear_model_file_cache, model_config_lines, read_model_file
+from src.parse.sqlmesh_parser import SQLMeshParser
 from src.processor import ProjectProcessor
 from tests.conftest import FIXTURE_PROJECT, memory_fqn
 
@@ -26,6 +27,71 @@ def _mutate_customers_query(customers: Path) -> None:
         else text.replace(replacement, marker, 1),
         encoding="utf-8",
     )
+
+
+def _track_sync_model(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    calls = {"n": 0}
+    real_sync_model = SQLMeshParser._sync_model
+
+    def tracking_sync_model(
+        self: SQLMeshParser,
+        model: Model,
+        files_snapshot: dict[str, FileSnapshot],
+        models_snapshot: dict[str, ModelSnapshot],
+    ) -> bool:
+        calls["n"] += 1
+        return real_sync_model(self, model, files_snapshot, models_snapshot)
+
+    monkeypatch.setattr(SQLMeshParser, "_sync_model", tracking_sync_model)
+    return calls
+
+
+def test_incremental_model_edit_syncs_changed_model_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        calls = _track_sync_model(monkeypatch)
+        _mutate_customers_query(root / "models" / "customers.sql")
+        time.sleep(0.01)
+        processor.process()
+        names = {
+            str(row["qualified_name"]) for row in db.fetch("SELECT qualified_name FROM models")
+        }
+        assert calls["n"] == 1
+        assert CUSTOMERS_FQN in names
+        assert ORDERS_FQN in names
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_model_delete_drops_model_without_syncing_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        calls = _track_sync_model(monkeypatch)
+        (root / "models" / "orders.sql").unlink()
+        time.sleep(0.01)
+        processor.process()
+        names = {
+            str(row["qualified_name"]) for row in db.fetch("SELECT qualified_name FROM models")
+        }
+        assert calls["n"] == 0
+        assert ORDERS_FQN not in names
+        assert CUSTOMERS_FQN in names
+    finally:
+        processor.close()
+        db.close()
 
 
 def test_incremental_model_edit_extracts_one_model_without_config_lines_on_others(
