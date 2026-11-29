@@ -174,6 +174,19 @@ WHERE model_signals.model_id = ?
 ORDER BY files.path, model_signals.signal_name
 """
 
+_MATERIALIZATIONS_SQL = """
+SELECT
+    model_materializations.materialization_name,
+    files.path AS file_path
+FROM model_materializations
+INNER JOIN materializations
+    ON materializations.name = model_materializations.materialization_name
+INNER JOIN files
+    ON files.id = materializations.file_id
+WHERE model_materializations.model_id = ?
+ORDER BY files.path, model_materializations.materialization_name
+"""
+
 _TESTS_SQL = """
 SELECT
     tests.name AS test_name,
@@ -317,6 +330,10 @@ def get_model(db: ProjectDB, target: str) -> str:
                     (str(row["file_path"]), str(row["signal_name"]))
                     for row in db.connection.execute(_SIGNALS_SQL, (model_id,))
                 ]
+                materializations = [
+                    (str(row["file_path"]), str(row["materialization_name"]))
+                    for row in db.connection.execute(_MATERIALIZATIONS_SQL, (model_id,))
+                ]
                 tests = [
                     (str(row["file_path"]), str(row["test_name"]))
                     for row in db.connection.execute(_TESTS_SQL, (model_id,))
@@ -324,6 +341,7 @@ def get_model(db: ProjectDB, target: str) -> str:
                 sections.append(_named_section("Macro Refs", macros))
                 sections.append(_named_section("Audit Refs", audits))
                 sections.append(_named_section("Signal Refs", signals))
+                sections.append(_named_section("Materialization Refs", materializations))
                 sections.append(_named_section("Test Refs", tests))
                 lines: list[str] = []
                 for section in sections:

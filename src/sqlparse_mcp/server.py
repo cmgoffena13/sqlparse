@@ -16,6 +16,7 @@ from src.sqlparse_mcp.listing import list_catalogs as run_list_catalogs
 from src.sqlparse_mcp.listing import list_models as run_list_models
 from src.sqlparse_mcp.listing import list_schemas as run_list_schemas
 from src.sqlparse_mcp.macro import get_macro as run_get_macro
+from src.sqlparse_mcp.materialization import get_materialization as run_get_materialization
 from src.sqlparse_mcp.model import get_model as run_get_model
 from src.sqlparse_mcp.model_relations import get_model_relations as run_get_model_relations
 from src.sqlparse_mcp.model_test import get_test as run_get_test
@@ -161,7 +162,7 @@ def get_directory_tree(ctx: Context, directory_path: str | None = None) -> str:
 @mcp.tool()
 def get_model(ctx: Context, target: str) -> str:
     """
-    Return a model's SQL tree, macro refs, audit refs, signal refs, and test refs.
+    Return a model's SQL tree and relevant references.
 
     Target can be a model name or model file path.
     Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
@@ -274,6 +275,20 @@ def get_signal(
     """
     return _processor(ctx).run_query(
         lambda db: run_get_signal(db, file_path, signal_name, include_call_sites)
+    )
+
+
+@mcp.tool()
+def get_materialization(
+    ctx: Context, file_path: str, materialization_name: str, include_call_sites: bool = False
+) -> str:
+    """
+    Return a materialization's definition.
+
+    Exclude model references by default; set ``include_call_sites`` to include them.
+    """
+    return _processor(ctx).run_query(
+        lambda db: run_get_materialization(db, file_path, materialization_name, include_call_sites)
     )
 
 

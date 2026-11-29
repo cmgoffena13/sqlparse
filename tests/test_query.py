@@ -409,6 +409,37 @@ def test_span_at_lines_returns_a_signal() -> None:
     assert "## Output" not in out
 
 
+def test_span_at_lines_returns_a_materialization() -> None:
+    db = ProjectDB(FIXTURE_PROJECT)
+    try:
+        ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
+        out = get_span_at_lines(db, "materializations/pass_through.py", 5)
+    finally:
+        db.close()
+    assert out == (
+        "Materialization: pass_through\n"
+        "\n"
+        "L4  | class PassThroughMaterialization(CustomMaterialization):\n"
+        'L5  |     NAME = "pass_through"\n'
+        "L6  | \n"
+        "L7  |     def insert(\n"
+        "L8  |         self,\n"
+        "L9  |         table_name,\n"
+        "L10 |         query_or_df,\n"
+        "L11 |         model,\n"
+        "L12 |         is_first_insert,\n"
+        "L13 |         render_kwargs,\n"
+        "L14 |         **kwargs,\n"
+        "L15 |     ):\n"
+        "L16 |         return None\n"
+        "\n"
+        "## Models\n"
+        "\n"
+        "  • sushi.custom_demo\n"
+    )
+    assert "## Output" not in out
+
+
 def test_span_at_lines_returns_a_macro() -> None:
     db = ProjectDB(FIXTURE_PROJECT)
     try:
@@ -475,10 +506,12 @@ def test_span_at_lines_keeps_audits_macros_and_tests_in_their_directories() -> N
         ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
         missing_audit = get_span_at_lines(db, "audits/missing.sql", 1)
         missing_signal = get_span_at_lines(db, "signals/missing.py", 1)
+        missing_materialization = get_span_at_lines(db, "materializations/missing.py", 1)
         missing_macro = get_span_at_lines(db, "macros/missing.sql", 1)
         missing_test = get_span_at_lines(db, "tests/missing.yaml", 1)
         nested_audit = get_span_at_lines(db, "team/audits/missing.sql", 1)
         nested_signal = get_span_at_lines(db, "team/signals/missing.py", 1)
+        nested_materialization = get_span_at_lines(db, "team/materializations/missing.py", 1)
         nested_macro = get_span_at_lines(db, "team/macros/missing.py", 1)
         nested_test = get_span_at_lines(db, "team/tests/missing.yaml", 1)
         named_like_audit = get_span_at_lines(db, "models/audits.sql", 1)
@@ -488,10 +521,12 @@ def test_span_at_lines_keeps_audits_macros_and_tests_in_their_directories() -> N
         db.close()
     assert missing_audit == "No audit found."
     assert missing_signal == "No signal found."
+    assert missing_materialization == "No materialization found."
     assert missing_macro == "No macro found."
     assert missing_test == "No test found."
     assert nested_audit == "No audit found."
     assert nested_signal == "No signal found."
+    assert nested_materialization == "No materialization found."
     assert nested_macro == "No macro found."
     assert nested_test == "No test found."
     assert named_like_audit == "No model found."

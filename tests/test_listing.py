@@ -16,7 +16,7 @@ def test_list_catalogs_shows_schema_and_table_counts() -> None:
         out = list_catalogs(db)
     finally:
         db.close()
-    assert out == "1 Catalog\n\n  • memory (DEFAULT) - 2 schemas, 8 tables\n"
+    assert out == "1 Catalog\n\n  • memory (DEFAULT) - 2 schemas, 9 tables\n"
 
 
 def test_list_schemas_uses_default_catalog_when_omitted() -> None:
@@ -29,7 +29,7 @@ def test_list_schemas_uses_default_catalog_when_omitted() -> None:
         blank = list_schemas(db, " ")
     finally:
         db.close()
-    assert defaulted == ("2 Schemas\n\n  • raw (EXTERNAL) - 2 tables\n  • sushi - 6 tables\n")
+    assert defaulted == ("2 Schemas\n\n  • raw (EXTERNAL) - 2 tables\n  • sushi - 7 tables\n")
     assert explicit == defaulted
     assert missing == "No schemas found."
     assert blank == defaulted
@@ -47,8 +47,9 @@ def test_list_models_scopes_to_catalog_and_schema() -> None:
     finally:
         db.close()
     assert sushi == (
-        "6 Models\n"
+        "7 Models\n"
         "\n"
+        "  • sushi.custom_demo\n"
         "  • sushi.customer_orders\n"
         "  • sushi.customer_status\n"
         "  • sushi.customers\n"

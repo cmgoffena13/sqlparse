@@ -75,8 +75,17 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
         )[0]
         == "incremental"
     )
+    assert (
+        _classify_paths(
+            {"materializations/pass_through.py"},
+            set(),
+            root=root,
+            config_roots=roots,
+        )[0]
+        == "incremental"
+    )
     (root / "seeds").mkdir()
-    seed_mode, _, _, seed_paths, _, _, _ = _classify_paths(
+    seed_mode, _, _, seed_paths, _, _, _, _ = _classify_paths(
         {"seeds/raw_seed.csv"},
         set(),
         root=root,
@@ -84,7 +93,7 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert seed_mode == "incremental"
     assert seed_paths == ["seeds/raw_seed.csv"]
-    non_csv_mode, _, _, non_csv_seed_paths, _, _, _ = _classify_paths(
+    non_csv_mode, _, _, non_csv_seed_paths, _, _, _, _ = _classify_paths(
         {"seeds/values.txt"},
         set(),
         root=root,
@@ -92,7 +101,7 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert non_csv_mode == "incremental"
     assert non_csv_seed_paths == ["seeds/values.txt"]
-    external_mode, _, _, _, _, _, update_externals = _classify_paths(
+    external_mode, _, _, _, _, _, _, update_externals = _classify_paths(
         {"external_models.yaml"},
         set(),
         root=root,
@@ -100,7 +109,7 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert external_mode == "incremental"
     assert update_externals is True
-    nested_external_mode, _, _, _, _, _, nested_update_externals = _classify_paths(
+    nested_external_mode, _, _, _, _, _, _, nested_update_externals = _classify_paths(
         {"external_models/foo.yaml"},
         set(),
         root=root,
@@ -466,6 +475,61 @@ def test_update_context_signal_skips_full_load(
             assert update_context(context, root, {"signals/always_ready.py"}, set(), db) is True
         assert load_calls["count"] == 0
         assert signal_loads["count"] >= 1
+    finally:
+        db.close()
+
+
+def test_update_context_materialization_skips_full_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    with project_cwd(root):
+        context = Context(paths=root, load=False)
+        context.load(update_schemas=True)
+    materialization_file = root / "materializations" / "pass_through.py"
+    materialization_file.write_text(
+        materialization_file.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8"
+    )
+    load_calls = {"count": 0}
+    real_load = Context.load
+
+    def tracking_load(
+        self: Context,
+        update_schemas: bool = True,
+        model_fqns: set[str] | None = None,
+        use_project_index: bool = False,
+    ) -> Context:
+        load_calls["count"] += 1
+        return cast(
+            Context,
+            real_load(
+                self,
+                update_schemas=update_schemas,
+                model_fqns=model_fqns,
+                use_project_index=use_project_index,
+            ),
+        )
+
+    monkeypatch.setattr(Context, "load", tracking_load)
+    materialization_loads = {"count": 0}
+    real_load_materializations = SqlMeshLoader._load_materializations
+
+    def tracking_load_materializations(self: SqlMeshLoader) -> None:
+        materialization_loads["count"] += 1
+        real_load_materializations(self)
+
+    monkeypatch.setattr(SqlMeshLoader, "_load_materializations", tracking_load_materializations)
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert (
+                update_context(context, root, {"materializations/pass_through.py"}, set(), db)
+                is True
+            )
+        assert load_calls["count"] == 0
+        assert materialization_loads["count"] >= 1
     finally:
         db.close()
 

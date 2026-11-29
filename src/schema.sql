@@ -120,6 +120,24 @@ CREATE TABLE IF NOT EXISTS model_signals (
 );
 CREATE INDEX IF NOT EXISTS model_signals_model_id_index ON model_signals (model_id, signal_name);
 
+CREATE TABLE IF NOT EXISTS materializations (
+    id                  INTEGER NOT NULL PRIMARY KEY,
+    file_id             INTEGER NOT NULL REFERENCES files(id),
+    name                TEXT NOT NULL,
+    line_start          INTEGER NOT NULL,
+    line_end            INTEGER NOT NULL,
+    snapshot_hash       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS materializations_name_index ON materializations (file_id, name);
+
+CREATE TABLE IF NOT EXISTS model_materializations (
+    materialization_name TEXT NOT NULL REFERENCES materializations(name),
+    model_id            INTEGER NOT NULL REFERENCES models(id),
+    PRIMARY KEY (materialization_name, model_id)
+);
+CREATE INDEX IF NOT EXISTS model_materializations_model_id_index
+    ON model_materializations (model_id, materialization_name);
+
 CREATE TABLE IF NOT EXISTS queries (
     id                  INTEGER NOT NULL PRIMARY KEY,
     model_id            INTEGER NOT NULL REFERENCES models(id),

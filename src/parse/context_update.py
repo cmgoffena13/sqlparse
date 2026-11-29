@@ -9,6 +9,7 @@ from sqlmesh.core.model import Model
 from sqlmesh.core.model.kind import ModelKindName
 from sqlmesh.core.model.schema import update_model_schemas
 from sqlmesh.core.signal import signal
+from sqlmesh.core.snapshot import evaluator as snapshot_evaluator
 from sqlmesh.utils import UniqueKeyDict, sys_path
 from sqlmesh.utils.dag import DAG
 from sqlmesh.utils.jinja import JinjaMacroRegistry
@@ -50,6 +51,8 @@ def _path_kind(absolute: Path, config_roots: list[Path]) -> str:
             kind = "macro"
         elif top == sqlmesh_constants.SIGNALS and relative.endswith(".py"):
             kind = "signal"
+        elif top == sqlmesh_constants.MATERIALIZATIONS and relative.endswith(".py"):
+            kind = "materialization"
         elif top == sqlmesh_constants.SEEDS:
             kind = "seed"
         elif relative in (
@@ -66,13 +69,14 @@ def _classify_paths(
     *,
     root: Path,
     config_roots: list[Path],
-) -> tuple[str, list[str], list[str], list[str], bool, bool, bool]:
+) -> tuple[str, list[str], list[str], list[str], bool, bool, bool, bool]:
     mode = "none"
     model_paths: list[str] = []
     macro_paths: list[str] = []
     seed_paths: list[str] = []
     update_audits = False
     update_signals = False
+    update_materializations = False
     update_externals = False
     workspace = root.resolve()
     for relative_path in changed_paths | deleted_paths:
@@ -93,6 +97,8 @@ def _classify_paths(
             update_audits = True
         elif kind == "signal":
             update_signals = True
+        elif kind == "materialization":
+            update_materializations = True
         elif kind == "external":
             update_externals = True
     return (
@@ -102,6 +108,7 @@ def _classify_paths(
         seed_paths,
         update_audits,
         update_signals,
+        update_materializations,
         update_externals,
     )
 
@@ -121,6 +128,7 @@ def update_context(
         seed_paths,
         update_audits,
         update_signals,
+        update_materializations,
         update_externals,
     ) = _classify_paths(
         changed_paths,
@@ -155,6 +163,8 @@ def update_context(
             _update_audits(context)
         if update_signals:
             _update_signals(context)
+        if update_materializations:
+            _update_materializations(context)
         updated = True
     return updated
 
@@ -203,6 +213,14 @@ def _update_signals(context: Context) -> None:
         if isinstance(loader, SqlMeshLoader):
             with sys_path(loader.config_path):
                 loader._load_signals()
+
+
+def _update_materializations(context: Context) -> None:
+    for loader in context._loaders:
+        if isinstance(loader, SqlMeshLoader):
+            with sys_path(loader.config_path):
+                loader._load_materializations()
+    snapshot_evaluator._custom_materialization_type_cache = None
 
 
 def _update_externals(context: Context, db: ProjectDB) -> list[str]:

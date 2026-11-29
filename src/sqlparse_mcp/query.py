@@ -120,6 +120,18 @@ WHERE files.path = ?
 ORDER BY signals.line_start, signals.name
 """
 
+_FILE_MATERIALIZATIONS_SQL = """
+SELECT
+    materializations.name,
+    materializations.line_start,
+    materializations.line_end
+FROM materializations
+INNER JOIN files
+    ON files.id = materializations.file_id
+WHERE files.path = ?
+ORDER BY materializations.line_start, materializations.name
+"""
+
 _FILE_MACROS_SQL = """
 SELECT
     macros.name,
@@ -175,6 +187,16 @@ FROM model_signals
 INNER JOIN models
     ON models.id = model_signals.model_id
 WHERE model_signals.signal_name = ?
+ORDER BY models.qualified_name
+"""
+
+_MATERIALIZATION_MODELS_SQL = """
+SELECT
+    models.qualified_name
+FROM model_materializations
+INNER JOIN models
+    ON models.id = model_materializations.model_id
+WHERE model_materializations.materialization_name = ?
 ORDER BY models.qualified_name
 """
 
@@ -464,6 +486,8 @@ def _path_kind(path: str) -> str:
             kind = "audit"
         elif part == "signals":
             kind = "signal"
+        elif part == "materializations":
+            kind = "materialization"
         elif part == "macros":
             kind = "macro"
         elif part == "tests":
@@ -475,6 +499,7 @@ def _stored_spans(db: ProjectDB, path: str, kind: str) -> list[_LineSpan]:
     sql = {
         "audit": _FILE_AUDITS_SQL,
         "signal": _FILE_SIGNALS_SQL,
+        "materialization": _FILE_MATERIALIZATIONS_SQL,
         "macro": _FILE_MACROS_SQL,
         "test": _FILE_TESTS_SQL,
     }[kind]
@@ -506,6 +531,8 @@ def _span_label(span: _LineSpan, catalog: str | None = None) -> str:
         label = f"Audit: {span['model_name']}"
     elif span["kind"] == "signal":
         label = f"Signal: {span['model_name']}"
+    elif span["kind"] == "materialization":
+        label = f"Materialization: {span['model_name']}"
     elif span["kind"] == "macro":
         label = f"Macro: {span['model_name']}"
     elif span["kind"] == "test":
@@ -554,6 +581,11 @@ def _referenced_models(db: ProjectDB, kind: str, name: str) -> list[str]:
             omit_default_catalog(str(row["qualified_name"]), catalog)
             for row in db.connection.execute(_SIGNAL_MODELS_SQL, (name,))
         ]
+    elif kind == "materialization":
+        labels = [
+            omit_default_catalog(str(row["qualified_name"]), catalog)
+            for row in db.connection.execute(_MATERIALIZATION_MODELS_SQL, (name,))
+        ]
     else:
         labels = [
             f"{omit_default_catalog(str(row['qualified_name']), catalog)}/{row['query_name']}"
@@ -577,6 +609,8 @@ def _render_span(db: ProjectDB, lines: list[str], span: _LineSpan) -> str:
         detail = f"Audit: {span['model_name']}"
     elif span["kind"] == "signal":
         detail = f"Signal: {span['model_name']}"
+    elif span["kind"] == "materialization":
+        detail = f"Materialization: {span['model_name']}"
     elif span["kind"] == "macro":
         detail = f"Macro: {span['model_name']}\nType: {span['query_name']}"
     elif span["kind"] == "test":
@@ -590,7 +624,7 @@ def _render_span(db: ProjectDB, lines: list[str], span: _LineSpan) -> str:
         None,
     )
     referenced: list[str] = []
-    if span["kind"] in {"audit", "signal", "macro"}:
+    if span["kind"] in {"audit", "signal", "materialization", "macro"}:
         referenced = _referenced_models(db, span["kind"], span["model_name"])
     if referenced:
         footer = "\n".join(["## Models", "", *[bullet(name) for name in referenced]])
@@ -623,6 +657,7 @@ def get_span_at_lines(
             "model": "No model found.",
             "audit": "No audit found.",
             "signal": "No signal found.",
+            "materialization": "No materialization found.",
             "macro": "No macro found.",
             "test": "No test found.",
         }

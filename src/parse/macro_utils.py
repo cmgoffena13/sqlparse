@@ -8,6 +8,8 @@ from sqlmesh.core import constants as sqlmesh_constants
 from sqlmesh.core.context import Context
 from sqlmesh.utils.jinja import MacroExtractor
 
+from src.parse.parse_utils import python_source_span
+
 
 class MacroLocation(TypedDict):
     path: Path
@@ -23,12 +25,6 @@ def _jinja_macro_span(text: str, name: str) -> tuple[int, int]:
     end_offset = text.find(end_marker, start_offset) + len(end_marker)
     line_start = text.count("\n", 0, start_offset) + 1
     line_end = line_start + text[start_offset:end_offset].count("\n")
-    return line_start, line_end
-
-
-def _python_macro_span(registered: object) -> tuple[int, int]:
-    lines, line_start = inspect.getsourcelines(cast(Any, registered).func)
-    line_end = line_start + len(lines) - 1
     return line_start, line_end
 
 
@@ -80,8 +76,9 @@ def macro_locations(context: Context) -> dict[str, MacroLocation]:
             python_files[path.resolve()] = path
     for name, registered in context._macros.items():
         if not getattr(registered, "__sqlmesh__builtin__", False):
-            resolved = Path(inspect.getfile(cast(Any, registered).func)).resolve()
-            line_start, line_end = _python_macro_span(registered)
+            func = cast(Any, registered).func
+            resolved = Path(inspect.getfile(func)).resolve()
+            line_start, line_end = python_source_span(func)
             locations[name] = {
                 "path": python_files[resolved],
                 "kind": "python",

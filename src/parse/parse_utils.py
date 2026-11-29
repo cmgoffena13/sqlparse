@@ -1,13 +1,19 @@
+import inspect
 import os
 import site
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
 from sqlmesh.core.config import Config
 from sqlmesh.core.config.loader import load_configs
 from sqlmesh.utils.errors import ConfigError
+
+
+def python_source_span(obj: type | Callable[..., object]) -> tuple[int, int]:
+    lines, line_start = inspect.getsourcelines(obj)
+    return line_start, line_start + len(lines) - 1
 
 
 def project_site_packages(root: Path) -> list[Path]:

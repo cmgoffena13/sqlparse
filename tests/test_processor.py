@@ -15,6 +15,7 @@ from tests.conftest import FIXTURE_PROJECT, memory_fqn
 CUSTOMERS_FQN = memory_fqn("sushi.customers")
 CUSTOMER_ORDERS_FQN = memory_fqn("sushi.customer_orders")
 CUSTOMER_STATUS_FQN = memory_fqn("sushi.customer_status")
+CUSTOM_DEMO_FQN = memory_fqn("sushi.custom_demo")
 ORDERS_FQN = memory_fqn("sushi.orders")
 WAITERS_FQN = memory_fqn("sushi.waiters")
 RAW_SEED_FQN = memory_fqn("sushi.raw_seed")
@@ -492,7 +493,15 @@ def test_processor_indexes_files_and_directories() -> None:
     finally:
         processor.close()
         db.close()
-    assert directories == ["audits", "macros", "models", "seeds", "signals", "tests"]
+    assert directories == [
+        "audits",
+        "macros",
+        "materializations",
+        "models",
+        "seeds",
+        "signals",
+        "tests",
+    ]
     assert config["directory_id"] is None
     assert config["language"] == "yaml"
     assert config["normalized_path"] == "config"
@@ -518,7 +527,7 @@ def test_processor_indexes_files_and_directories() -> None:
     assert test_orders["is_test"] == 1
     assert test_orders["is_config"] == 0
     assert test_orders["is_seed"] == 0
-    assert file_count == 15
+    assert file_count == 17
     assert set(first_projects) == {"sushi"}
     assert set(first_gateways) == {"local"}
     assert first_gateways["local"]["project_id"] == first_projects["sushi"]["id"]
@@ -532,12 +541,14 @@ def test_processor_indexes_files_and_directories() -> None:
         CUSTOMERS_FQN,
         CUSTOMER_ORDERS_FQN,
         CUSTOMER_STATUS_FQN,
+        CUSTOM_DEMO_FQN,
         ORDERS_FQN,
         WAITERS_FQN,
         RAW_SEED_FQN,
         RAW_CUSTOMERS_FQN,
         RAW_ORDERS_FQN,
     }
+    assert first_models[CUSTOM_DEMO_FQN]["kind"] == "CUSTOM"
     assert first_models[CUSTOMERS_FQN]["kind"] == "FULL"
     assert first_models[CUSTOMERS_FQN]["time_column"] is None
     assert first_models[CUSTOMERS_FQN]["grain"] is None
@@ -1077,6 +1088,7 @@ def test_processor_drops_models_when_their_files_disappear(tmp_path: Path) -> No
     assert after == {
         CUSTOMER_ORDERS_FQN,
         CUSTOMER_STATUS_FQN,
+        CUSTOM_DEMO_FQN,
         ORDERS_FQN,
         WAITERS_FQN,
         RAW_SEED_FQN,

@@ -8,7 +8,7 @@ DESCRIPTION = "Use when navigating SQLMesh projects: models, queries, columns, a
 
 _SKILL_BODY = """\
 # IMPORTANT RULES
- - ALWAYS use sqlparse tools to read queries, audits, signals, macros, and tests.
+ - ALWAYS use sqlparse tools to read queries, audits, signals, materializations, macros, and tests.
  - NEVER use ``read`` or ``grep .`` on a SQL file or directory.
  - Only ``include_tests`` when making changes to the codebase. 
  - DO NOT ``include_tests`` when investigating unless explicitly asked.
@@ -32,7 +32,7 @@ _SKILL_BODY = """\
 The information that is provided to you will determine the tool you should use.
 
 ## You are given the file name or model name.
-1. Use ``get_model`` to read the model's SQL tree, macro refs, audit refs, and signal refs.
+1. Use ``get_model`` to read the model's SQL tree and macro/audit/signal/materialization refs.
 2. Use ``get_query`` to read a query's definition.
 3. Use ``get_query_schema`` to read a query's output schema.
 
@@ -41,11 +41,11 @@ The information that is provided to you will determine the tool you should use.
 2. Use ``get_query_schema`` to read the query's output schema.
 
 ## You are given a file name and line numbers from ``grep`` or a ``code selection`` in Cursor.
-1. Use ``get_span_at_lines`` to read the query, audit, signal, macro, or test at a line range.
+1. Use ``get_span_at_lines`` to read the query/audit/signal/materialization/macro/test span.
 
 ## You are NOT given a file name, model name, or query name.
 1. Investigate the project using ``list_catalogs``, ``list_schemas``, ``list_models``, and keywords
-2. Use ``get_model`` to read the model's SQL tree, macro refs, audit refs, and signal refs.
+2. Use ``get_model`` to read the model's SQL tree and macro/audit/signal/materialization refs.
 3. Use ``get_query`` to read a query's definition.
 4. Use ``get_query_schema`` to read a query's output schema.
 

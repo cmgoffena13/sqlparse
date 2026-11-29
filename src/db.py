@@ -17,6 +17,8 @@ BATCH_TABLES = {
     "model_audits",
     "signals",
     "model_signals",
+    "materializations",
+    "model_materializations",
     "queries",
     "columns",
     "column_lineage",
@@ -34,6 +36,7 @@ ASSIGNER_TABLES = {
     "macros",
     "audits",
     "signals",
+    "materializations",
     "queries",
     "columns",
     "column_lineage",
@@ -128,6 +131,18 @@ class SignalSnapshot(TypedDict):
 
 class ModelSignalSnapshot(TypedDict):
     signal_name: str
+    model_id: int
+    seen: bool
+
+
+class MaterializationSnapshot(TypedDict):
+    id: int
+    snapshot_hash: str
+    seen: bool
+
+
+class ModelMaterializationSnapshot(TypedDict):
+    materialization_name: str
     model_id: int
     seen: bool
 
@@ -568,6 +583,42 @@ class ProjectDB:
                 rows,
             )
 
+    def get_materializations_snapshot(self) -> dict[str, MaterializationSnapshot]:
+        cursor = self.connection.execute("SELECT id, name, snapshot_hash FROM materializations")
+        return {str(row["name"]): self._materialization_snapshot(row) for row in cursor}
+
+    def delete_materializations(self, materializations: dict[str, MaterializationSnapshot]) -> None:
+        materialization_ids = [row["id"] for row in materializations.values() if not row["seen"]]
+        self.delete_ids("materializations", materialization_ids)
+
+    def get_model_materializations_snapshot(self) -> dict[str, ModelMaterializationSnapshot]:
+        cursor = self.connection.execute(
+            "SELECT materialization_name, model_id FROM model_materializations"
+        )
+        return {
+            f"{row['materialization_name']}:{row['model_id']}": (
+                self._model_materialization_snapshot(row)
+            )
+            for row in cursor
+        }
+
+    def delete_model_materializations(
+        self, model_materializations: dict[str, ModelMaterializationSnapshot]
+    ) -> None:
+        rows = [
+            (row["materialization_name"], row["model_id"])
+            for row in model_materializations.values()
+            if not row["seen"]
+        ]
+        with self.connection:
+            self.connection.executemany(
+                """
+                DELETE FROM model_materializations
+                WHERE materialization_name = ? AND model_id = ?
+                """,
+                rows,
+            )
+
     def get_column_lineage_snapshot(self) -> dict[str, ColumnLineageSnapshot]:
         cursor = self.connection.execute(
             "SELECT id, ref_column_model_id, ref_column_qualified_name, "
@@ -727,6 +778,20 @@ class ProjectDB:
             "seen": False,
         }
 
+    def _materialization_snapshot(self, row: sqlite3.Row) -> MaterializationSnapshot:
+        return {
+            "id": int(row["id"]),
+            "snapshot_hash": str(row["snapshot_hash"]),
+            "seen": False,
+        }
+
+    def _model_materialization_snapshot(self, row: sqlite3.Row) -> ModelMaterializationSnapshot:
+        return {
+            "materialization_name": str(row["materialization_name"]),
+            "model_id": int(row["model_id"]),
+            "seen": False,
+        }
+
     def _column_lineage_snapshot(self, row: sqlite3.Row) -> ColumnLineageSnapshot:
         return {
             "id": int(row["id"]),
@@ -866,6 +931,26 @@ class ProjectDB:
                 )
                 """,
                 batches["model_signals"],
+            )
+            self.connection.executemany(
+                """
+                INSERT OR REPLACE INTO materializations (
+                    id, file_id, name, line_start, line_end, snapshot_hash
+                ) VALUES (
+                    :id, :file_id, :name, :line_start, :line_end, :snapshot_hash
+                )
+                """,
+                batches["materializations"],
+            )
+            self.connection.executemany(
+                """
+                INSERT OR IGNORE INTO model_materializations (
+                    materialization_name, model_id
+                ) VALUES (
+                    :materialization_name, :model_id
+                )
+                """,
+                batches["model_materializations"],
             )
             self.connection.executemany(
                 """

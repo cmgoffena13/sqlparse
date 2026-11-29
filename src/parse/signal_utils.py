@@ -8,17 +8,13 @@ from sqlmesh.core.loader import SqlMeshLoader
 from sqlmesh.core.signal import signal
 from sqlmesh.utils import sys_path
 
+from src.parse.parse_utils import python_source_span
+
 
 class SignalLocation(TypedDict):
     path: Path
     line_start: int
     line_end: int
-
-
-def _python_signal_span(registered: signal) -> tuple[int, int]:
-    lines, line_start = inspect.getsourcelines(cast(Any, registered).func)
-    line_end = line_start + len(lines) - 1
-    return line_start, line_end
 
 
 def signal_locations(context: Context) -> dict[str, SignalLocation]:
@@ -31,9 +27,10 @@ def signal_locations(context: Context) -> dict[str, SignalLocation]:
             with sys_path(loader.config_path):
                 registered.update(loader._load_signals())
     for name, entry in registered.items():
-        resolved = Path(inspect.getfile(cast(Any, entry).func)).resolve()
+        func = cast(Any, entry).func
+        resolved = Path(inspect.getfile(func)).resolve()
         if any(resolved.is_relative_to(root) for root in signals_roots):
-            line_start, line_end = _python_signal_span(entry)
+            line_start, line_end = python_source_span(func)
             locations[name] = {
                 "path": resolved,
                 "line_start": line_start,

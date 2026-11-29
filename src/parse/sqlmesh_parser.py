@@ -3,7 +3,7 @@ from typing import cast
 
 from sqlmesh.core.context import Context
 from sqlmesh.core.model import Model, SeedModel
-from sqlmesh.core.model.kind import ModelKindName
+from sqlmesh.core.model.kind import CustomKind, ModelKindName
 
 from src.assigner import GlobalIDAssigner
 from src.cli.progress import ProgressBar
@@ -14,8 +14,10 @@ from src.db import (
     ColumnSnapshot,
     FileSnapshot,
     MacroSnapshot,
+    MaterializationSnapshot,
     ModelAuditSnapshot,
     ModelMacroSnapshot,
+    ModelMaterializationSnapshot,
     ModelSignalSnapshot,
     ModelSnapshot,
     ProjectDB,
@@ -45,6 +47,7 @@ from src.parse.column_lineage import (
     model_query_name,
 )
 from src.parse.macro_utils import macro_call_lines, macro_locations, query_name_for_line
+from src.parse.materialization_utils import materialization_locations
 from src.parse.model_utils import (
     model_config_lines,
     model_grain,
@@ -140,11 +143,14 @@ class SQLMeshParser:
         self._sync_audits(files_snapshot, audits_snapshot)
         signals_snapshot = self.db.get_signals_snapshot()
         self._sync_signals(files_snapshot, signals_snapshot)
+        materializations_snapshot = self.db.get_materializations_snapshot()
+        self._sync_materializations(files_snapshot, materializations_snapshot)
 
         models_snapshot = self.db.get_models_snapshot()
         model_macros_snapshot = self.db.get_model_macros_snapshot()
         model_audits_snapshot = self.db.get_model_audits_snapshot()
         model_signals_snapshot = self.db.get_model_signals_snapshot()
+        model_materializations_snapshot = self.db.get_model_materializations_snapshot()
         columns_snapshot = self.db.get_columns_snapshot()
         search_docs_snapshot = self.db.get_search_docs_snapshot()
         queries_snapshot = self.db.get_queries_snapshot()
@@ -168,6 +174,12 @@ class SQLMeshParser:
             self._sync_model_audits(model, models_snapshot, audits_snapshot, model_audits_snapshot)
             self._sync_model_signals(
                 model, models_snapshot, signals_snapshot, model_signals_snapshot
+            )
+            self._sync_model_materializations(
+                model,
+                models_snapshot,
+                materializations_snapshot,
+                model_materializations_snapshot,
             )
             if need_extract:
                 extract_models.append(model)
@@ -224,6 +236,8 @@ class SQLMeshParser:
         self.db.delete_audits(audits_snapshot)
         self.db.delete_model_signals(model_signals_snapshot)
         self.db.delete_signals(signals_snapshot)
+        self.db.delete_model_materializations(model_materializations_snapshot)
+        self.db.delete_materializations(materializations_snapshot)
 
         tests_snapshot = self.db.get_tests_snapshot()
         test_references_snapshot = self.db.get_test_references_snapshot()
@@ -408,6 +422,55 @@ class SQLMeshParser:
                     },
                 )
             signals_snapshot[name] = {"id": signal_id, "snapshot_hash": digest, "seen": True}
+
+    def _sync_materializations(
+        self,
+        files_snapshot: dict[str, FileSnapshot],
+        materializations_snapshot: dict[str, MaterializationSnapshot],
+    ) -> None:
+        for name, location in materialization_locations(self.context).items():
+            file_id = self._file_id(location["path"], files_snapshot)
+            line_start = location["line_start"]
+            line_end = location["line_end"]
+            digest = snapshot_hash([file_id, name, line_start, line_end])
+            prior = materializations_snapshot.get(name)
+            if prior is None:
+                materialization_id = self.assigner.reserve("materializations", 1)[0]
+                self._queue(
+                    "materializations",
+                    {
+                        "id": materialization_id,
+                        "file_id": file_id,
+                        "name": name,
+                        "line_start": line_start,
+                        "line_end": line_end,
+                        "snapshot_hash": digest,
+                    },
+                )
+                materializations_snapshot[name] = {
+                    "id": materialization_id,
+                    "snapshot_hash": digest,
+                    "seen": True,
+                }
+                continue
+            materialization_id = prior["id"]
+            if prior["snapshot_hash"] != digest:
+                self._queue(
+                    "materializations",
+                    {
+                        "id": materialization_id,
+                        "file_id": file_id,
+                        "name": name,
+                        "line_start": line_start,
+                        "line_end": line_end,
+                        "snapshot_hash": digest,
+                    },
+                )
+            materializations_snapshot[name] = {
+                "id": materialization_id,
+                "snapshot_hash": digest,
+                "seen": True,
+            }
 
     def _sync_projects(
         self,
@@ -730,6 +793,39 @@ class SQLMeshParser:
                 continue
             model_signals_snapshot[key] = {
                 "signal_name": signal_name,
+                "model_id": model_id,
+                "seen": True,
+            }
+
+    def _sync_model_materializations(
+        self,
+        model: Model,
+        models_snapshot: dict[str, ModelSnapshot],
+        materializations_snapshot: dict[str, MaterializationSnapshot],
+        model_materializations_snapshot: dict[str, ModelMaterializationSnapshot],
+    ) -> None:
+        model_id = models_snapshot[model_qualified_name(model)]["id"]
+        materialization_names = (
+            {model.kind.materialization.lower()} if isinstance(model.kind, CustomKind) else set()
+        )
+        for materialization_name in materialization_names:
+            if materialization_name not in materializations_snapshot:
+                continue
+            key = f"{materialization_name}:{model_id}"
+            prior = model_materializations_snapshot.get(key)
+            if prior is None:
+                self._queue(
+                    "model_materializations",
+                    {"materialization_name": materialization_name, "model_id": model_id},
+                )
+                model_materializations_snapshot[key] = {
+                    "materialization_name": materialization_name,
+                    "model_id": model_id,
+                    "seen": True,
+                }
+                continue
+            model_materializations_snapshot[key] = {
+                "materialization_name": materialization_name,
                 "model_id": model_id,
                 "seen": True,
             }
