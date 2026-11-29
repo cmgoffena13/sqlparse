@@ -18,6 +18,22 @@ from src.db import ProjectDB
 from src.parse.model_utils import model_qualified_name
 from src.processor_utils import file_path_is_config
 
+_SIGNALS_BY_LOADER = "_sqlparse_signals_by_loader"
+
+
+def _signals_for(context: Context, loader: SqlMeshLoader) -> UniqueKeyDict[str, signal]:
+    cache: dict[int, UniqueKeyDict[str, signal]] | None = getattr(context, _SIGNALS_BY_LOADER, None)
+    if cache is None:
+        cache = {}
+        setattr(context, _SIGNALS_BY_LOADER, cache)
+    loader_id = id(loader)
+    result = cache.get(loader_id)
+    if result is None:
+        with sys_path(loader.config_path):
+            result = loader._load_signals()
+        cache[loader_id] = result
+    return result
+
 
 def _config_roots(context: Context) -> list[Path]:
     roots = [Path(loader.config_path).resolve() for loader in context._loaders]
@@ -141,6 +157,12 @@ def update_context(
         context.load(update_schemas=True)
         updated = True
     elif mode == "incremental":
+        if update_audits:
+            _update_audits(context)
+        if update_signals:
+            _update_signals(context)
+        if update_materializations:
+            _update_materializations(context)
         if macro_paths:
             _update_macros(context)
             for path in db.model_paths_for_macro_files(macro_paths):
@@ -159,12 +181,6 @@ def update_context(
                 _rebuild_dag_and_schemas(context, [])
         if model_paths:
             incremental_model_update(context, root, model_paths)
-        if update_audits:
-            _update_audits(context)
-        if update_signals:
-            _update_signals(context)
-        if update_materializations:
-            _update_materializations(context)
         updated = True
     return updated
 
@@ -175,8 +191,7 @@ def incremental_model_update(context: Context, root: Path, relative_paths: list[
     by_loader = _group_by_loader(context, existing)
     for loader, paths in by_loader.items():
         sql_loader = cast(SqlMeshLoader, loader)
-        with sys_path(sql_loader.config_path):
-            signals = sql_loader._load_signals()
+        signals = _signals_for(context, sql_loader)
         refreshed.extend(_update_model_paths(context, sql_loader, paths, signals))
     if deleted:
         _drop_models_for_paths(context, deleted)
@@ -209,10 +224,12 @@ def _update_audits(context: Context) -> None:
 
 
 def _update_signals(context: Context) -> None:
+    cache: dict[int, UniqueKeyDict[str, signal]] = {}
     for loader in context._loaders:
         if isinstance(loader, SqlMeshLoader):
             with sys_path(loader.config_path):
-                loader._load_signals()
+                cache[id(loader)] = loader._load_signals()
+    setattr(context, _SIGNALS_BY_LOADER, cache)
 
 
 def _update_materializations(context: Context) -> None:

@@ -13,6 +13,7 @@ from sqlmesh.utils import UniqueKeyDict
 from sqlmesh.utils.dag import DAG
 from sqlmesh.utils.jinja import JinjaMacroRegistry
 
+import src.parse.context_update as context_update_mod
 from src.db import ProjectDB
 from src.parse.context_update import _classify_paths, incremental_model_update, update_context
 from src.parse.parse_utils import project_cwd
@@ -685,14 +686,103 @@ def test_update_context_model_loads_signals_once_per_loader(
 
     monkeypatch.setattr(SqlMeshLoader, "_load_signals", tracking_load_signals)
     customers = root / "models" / "customers.sql"
+    waiters = root / "models" / "waiters.py"
     customers.write_text(customers.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8")
     db = ProjectDB(root)
     try:
         with project_cwd(root):
             update_context(context, root, {"models/customers.sql"}, set(), db)
-        assert signal_calls["count"] == len(
-            [loader for loader in context._loaders if isinstance(loader, SqlMeshLoader)]
-        )
+            after_first = signal_calls["count"]
+            waiters.write_text(
+                waiters.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8"
+            )
+            update_context(context, root, {"models/waiters.py"}, set(), db)
+        loaders = len([loader for loader in context._loaders if isinstance(loader, SqlMeshLoader)])
+        assert after_first == loaders
+        assert signal_calls["count"] == loaders
+    finally:
+        db.close()
+
+
+def test_update_context_refreshes_audits_before_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    with project_cwd(root):
+        context = Context(paths=root, load=False)
+        context.load(update_schemas=True)
+    order: list[str] = []
+    real_update_audits = context_update_mod._update_audits
+    real_incremental = incremental_model_update
+
+    def tracking_audits(ctx: Context) -> None:
+        order.append("audits")
+        real_update_audits(ctx)
+
+    def tracking_incremental(ctx: Context, project_root: Path, relative_paths: list[str]) -> None:
+        order.append("models")
+        real_incremental(ctx, project_root, relative_paths)
+
+    monkeypatch.setattr(context_update_mod, "_update_audits", tracking_audits)
+    monkeypatch.setattr("src.parse.context_update.incremental_model_update", tracking_incremental)
+    customers = root / "models" / "customers.sql"
+    audit = root / "audits" / "not_null_customer_id.sql"
+    customers.write_text(customers.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8")
+    audit.write_text(audit.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8")
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            assert (
+                update_context(
+                    context,
+                    root,
+                    {"models/customers.sql", "audits/not_null_customer_id.sql"},
+                    set(),
+                    db,
+                )
+                is True
+            )
+        assert order == ["audits", "models"]
+    finally:
+        db.close()
+
+
+def test_update_context_signal_change_refreshes_cache_for_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    with project_cwd(root):
+        context = Context(paths=root, load=False)
+        context.load(update_schemas=True)
+    signal_calls = {"count": 0}
+    real_load_signals = SqlMeshLoader._load_signals
+
+    def tracking_load_signals(self: SqlMeshLoader) -> object:
+        signal_calls["count"] += 1
+        return real_load_signals(self)
+
+    monkeypatch.setattr(SqlMeshLoader, "_load_signals", tracking_load_signals)
+    signal_file = root / "signals" / "always_ready.py"
+    customers = root / "models" / "customers.sql"
+    signal_file.write_text(
+        signal_file.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8"
+    )
+    db = ProjectDB(root)
+    try:
+        with project_cwd(root):
+            update_context(context, root, {"signals/always_ready.py"}, set(), db)
+            after_signal = signal_calls["count"]
+            customers.write_text(
+                customers.read_text(encoding="utf-8") + "\n-- touch\n", encoding="utf-8"
+            )
+            update_context(context, root, {"models/customers.sql"}, set(), db)
+        loaders = len([loader for loader in context._loaders if isinstance(loader, SqlMeshLoader)])
+        assert after_signal == loaders
+        assert signal_calls["count"] == loaders
     finally:
         db.close()
 
