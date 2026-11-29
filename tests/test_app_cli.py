@@ -57,6 +57,10 @@ def test_profile_indexes_and_prints_phase_timings(
     assert "model_utils.model_config_lines" in captured.out
     assert "ProjectProcessor.__init__" in captured.out
     assert "%wall" in captured.out
+    assert "Work units (summed across calls):" in captured.out
+    assert "models_extracted" in captured.out
+    assert "Index totals (after process):" in captured.out
+    assert "ms_per_extract_model_bundle" in captured.out
     assert out_path.is_file()
     assert "parser.sync" in out_path.read_text(encoding="utf-8")
 
@@ -110,8 +114,14 @@ def test_profile_incremental_times_process_after_a_file_change(
     assert "Mode: incremental" in captured.out
     assert "parser.sync" in captured.out
     assert "db.recreate_schema" not in captured.out
+    assert "Work units (summed across calls):" in captured.out
+    assert "query_scope_model_ids" in captured.out
+    assert "columns_id_index_rows" in captured.out
+    assert "Index totals (after process):" in captured.out
     assert out_path.is_file()
-    assert "Mode: incremental" in out_path.read_text(encoding="utf-8")
+    report = out_path.read_text(encoding="utf-8")
+    assert "Mode: incremental" in report
+    assert "models_extracted" in report
 
 
 def test_version_flag_prints_and_exits_zero(
