@@ -355,6 +355,21 @@ def _rebuild_dag_and_schemas(context: Context, refreshed: list[Model]) -> None:
     context.dag = DAG()
     for model in context._models.values():
         context.dag.add(model.fqn, model.depends_on)
-    update_model_schemas(context.dag, context._models, context.cache_dir)
-    for model in refreshed:
-        model.validate_definition()
+    affected = {model.fqn for model in refreshed}
+    for fqn in list(affected):
+        affected.update(context.dag.downstream(fqn))
+    if affected:
+        schema_dag = DAG()
+        for fqn in affected:
+            model = context._models[fqn]
+            schema_dag.add(fqn, {dep for dep in model.depends_on if dep in affected})
+        lookup = set(affected)
+        for fqn in affected:
+            lookup.update(context.dag.upstream(fqn))
+        models = UniqueKeyDict(
+            "models",
+            {fqn: context._models[fqn] for fqn in lookup if fqn in context._models},
+        )
+        update_model_schemas(schema_dag, models, context.cache_dir)
+        for fqn in affected:
+            context._models[fqn].validate_definition()

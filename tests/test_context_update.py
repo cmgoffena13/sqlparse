@@ -695,3 +695,108 @@ def test_update_context_model_loads_signals_once_per_loader(
         )
     finally:
         db.close()
+
+
+def test_rebuild_schemas_only_touches_refreshed_and_dependents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        context = processor.parser.context
+        processed: list[set[str]] = []
+        real_update = update_model_schemas
+
+        def tracking_update(
+            dag: DAG[str], models: UniqueKeyDict[str, Model], cache_dir: Path
+        ) -> None:
+            processed.append({fqn for fqn in dag.graph if fqn in models})
+            real_update(dag, models, cache_dir)
+
+        monkeypatch.setattr(
+            "src.parse.context_update.update_model_schemas",
+            tracking_update,
+        )
+        waiters = root / "models" / "waiters.py"
+        waiters.write_text(
+            waiters.read_text(encoding="utf-8") + "\n# touch\n",
+            encoding="utf-8",
+        )
+        with project_cwd(root):
+            assert update_context(context, root, {"models/waiters.py"}, set(), db) is True
+        assert len(processed) == 1
+        waiters_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "waiters.py"
+        )
+        assert processed[0] == {waiters_fqn}
+        assert all("customers" not in fqn for fqn in processed[0])
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_rebuild_schemas_includes_dependents_of_refreshed_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        context = processor.parser.context
+        processed: list[set[str]] = []
+        real_update = update_model_schemas
+
+        def tracking_update(
+            dag: DAG[str], models: UniqueKeyDict[str, Model], cache_dir: Path
+        ) -> None:
+            processed.append({fqn for fqn in dag.graph if fqn in models})
+            real_update(dag, models, cache_dir)
+
+        monkeypatch.setattr(
+            "src.parse.context_update.update_model_schemas",
+            tracking_update,
+        )
+        customers = root / "models" / "customers.sql"
+        customers.write_text(
+            customers.read_text(encoding="utf-8") + "\n-- touch\n",
+            encoding="utf-8",
+        )
+        with project_cwd(root):
+            assert update_context(context, root, {"models/customers.sql"}, set(), db) is True
+        assert len(processed) == 1
+        customers_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "customers.sql"
+        )
+        orders_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "orders.sql"
+        )
+        customer_orders_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "customer_orders.sql"
+        )
+        waiters_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "waiters.py"
+        )
+        assert customers_fqn in processed[0]
+        assert orders_fqn in processed[0]
+        assert customer_orders_fqn in processed[0]
+        assert waiters_fqn not in processed[0]
+    finally:
+        processor.close()
+        db.close()
