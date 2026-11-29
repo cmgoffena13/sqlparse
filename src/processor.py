@@ -278,6 +278,7 @@ class ProjectProcessor:
             sync_macros = full
             sync_audits = full
             sync_signals = full
+            sync_materializations = full
             for relative_path in touched:
                 kind = context_update._path_kind((self.root / relative_path).resolve(), roots)
                 if kind == "macro":
@@ -286,10 +287,13 @@ class ProjectProcessor:
                     sync_audits = True
                 elif kind == "signal":
                     sync_signals = True
+                elif kind == "materialization":
+                    sync_materializations = True
                 elif kind == "full":
                     sync_macros = True
                     sync_audits = True
                     sync_signals = True
+                    sync_materializations = True
             sync_tests = (
                 full or deleted or any(file_path_is_test(path) for path in self.changed_paths)
             )
@@ -300,6 +304,7 @@ class ProjectProcessor:
                 sync_macros=sync_macros,
                 sync_audits=sync_audits,
                 sync_signals=sync_signals,
+                sync_materializations=sync_materializations,
             )
 
         duration_ms = round((time.perf_counter() - start_time) * 1000)

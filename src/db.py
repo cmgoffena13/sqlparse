@@ -122,12 +122,6 @@ class MaterializationSnapshot(TypedDict):
     seen: bool
 
 
-class ModelMaterializationSnapshot(TypedDict):
-    materialization_name: str
-    model_id: int
-    seen: bool
-
-
 class ColumnLineageSnapshot(TypedDict):
     id: int
     ref_column_model_id: int
@@ -561,33 +555,14 @@ class ProjectDB:
         materialization_ids = [row["id"] for row in materializations.values() if not row["seen"]]
         self.delete_ids("materializations", materialization_ids)
 
-    def get_model_materializations_snapshot(self) -> dict[str, ModelMaterializationSnapshot]:
-        cursor = self.connection.execute(
-            "SELECT materialization_name, model_id FROM model_materializations"
-        )
-        return {
-            f"{row['materialization_name']}:{row['model_id']}": (
-                self._model_materialization_snapshot(row)
-            )
-            for row in cursor
-        }
+    def list_materialization_names(self) -> set[str]:
+        cursor = self.connection.execute("SELECT name FROM materializations")
+        return {str(row["name"]) for row in cursor}
 
-    def delete_model_materializations(
-        self, model_materializations: dict[str, ModelMaterializationSnapshot]
-    ) -> None:
-        rows = [
-            (row["materialization_name"], row["model_id"])
-            for row in model_materializations.values()
-            if not row["seen"]
-        ]
-        with self.connection:
-            self.connection.executemany(
-                """
-                DELETE FROM model_materializations
-                WHERE materialization_name = ? AND model_id = ?
-                """,
-                rows,
-            )
+    def delete_model_materializations_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM model_materializations WHERE model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
 
     def lineage_neighbor_model_ids(self, model_ids: list[int]) -> list[int]:
         placeholders = ",".join(["?"] * len(model_ids))
@@ -745,13 +720,6 @@ class ProjectDB:
         return {
             "id": int(row["id"]),
             "snapshot_hash": str(row["snapshot_hash"]),
-            "seen": False,
-        }
-
-    def _model_materialization_snapshot(self, row: sqlite3.Row) -> ModelMaterializationSnapshot:
-        return {
-            "materialization_name": str(row["materialization_name"]),
-            "model_id": int(row["model_id"]),
             "seen": False,
         }
 

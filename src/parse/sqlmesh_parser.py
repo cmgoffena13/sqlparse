@@ -15,7 +15,6 @@ from src.db import (
     FileSnapshot,
     MacroSnapshot,
     MaterializationSnapshot,
-    ModelMaterializationSnapshot,
     ModelSnapshot,
     ProjectDB,
     ProjectGatewaySnapshot,
@@ -131,6 +130,7 @@ class SQLMeshParser:
         sync_macros: bool = True,
         sync_audits: bool = True,
         sync_signals: bool = True,
+        sync_materializations: bool = True,
     ) -> int:
         projects_snapshot = self.db.get_projects_snapshot()
         gateways_snapshot = self.db.get_project_gateways_snapshot()
@@ -163,20 +163,19 @@ class SQLMeshParser:
         else:
             known_signals = self.db.list_signal_names()
 
-        materializations_snapshot = self.db.get_materializations_snapshot()
-        self._sync_materializations(files_snapshot, materializations_snapshot)
+        materializations_snapshot: dict[str, MaterializationSnapshot] = {}
+        known_materializations: set[str]
+        if sync_materializations:
+            materializations_snapshot = self.db.get_materializations_snapshot()
+            self._sync_materializations(files_snapshot, materializations_snapshot)
+            known_materializations = set(materializations_snapshot)
+        else:
+            known_materializations = self.db.list_materialization_names()
 
         models_snapshot = self.db.get_models_snapshot()
-        model_materializations_snapshot = self.db.get_model_materializations_snapshot()
         extract_models: list[Model] = []
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
-            self._sync_model_materializations(
-                model,
-                models_snapshot,
-                materializations_snapshot,
-                model_materializations_snapshot,
-            )
             if need_extract:
                 extract_models.append(model)
 
@@ -240,16 +239,17 @@ class SQLMeshParser:
         if link_model_ids:
             self.db.delete_model_audits_for_models(link_model_ids)
             self.db.delete_model_signals_for_models(link_model_ids)
+            self.db.delete_model_materializations_for_models(link_model_ids)
         for model in extract_models:
             self._sync_model_audits(model, models_snapshot, known_audits)
             self._sync_model_signals(model, models_snapshot, known_signals)
+            self._sync_model_materializations(model, models_snapshot, known_materializations)
         if sync_audits:
             self.db.delete_audits(audits_snapshot)
         if sync_signals:
             self.db.delete_signals(signals_snapshot)
-
-        self.db.delete_model_materializations(model_materializations_snapshot)
-        self.db.delete_materializations(materializations_snapshot)
+        if sync_materializations:
+            self.db.delete_materializations(materializations_snapshot)
 
         tests_snapshot = self.db.get_tests_snapshot()
         test_references_snapshot = self.db.get_test_references_snapshot()
@@ -725,34 +725,18 @@ class SQLMeshParser:
         self,
         model: Model,
         models_snapshot: dict[str, ModelSnapshot],
-        materializations_snapshot: dict[str, MaterializationSnapshot],
-        model_materializations_snapshot: dict[str, ModelMaterializationSnapshot],
+        known_materializations: set[str],
     ) -> None:
         model_id = models_snapshot[model_qualified_name(model)]["id"]
         materialization_names = (
             {model.kind.materialization.lower()} if isinstance(model.kind, CustomKind) else set()
         )
         for materialization_name in materialization_names:
-            if materialization_name not in materializations_snapshot:
-                continue
-            key = f"{materialization_name}:{model_id}"
-            prior = model_materializations_snapshot.get(key)
-            if prior is None:
+            if materialization_name in known_materializations:
                 self._queue(
                     "model_materializations",
                     {"materialization_name": materialization_name, "model_id": model_id},
                 )
-                model_materializations_snapshot[key] = {
-                    "materialization_name": materialization_name,
-                    "model_id": model_id,
-                    "seen": True,
-                }
-                continue
-            model_materializations_snapshot[key] = {
-                "materialization_name": materialization_name,
-                "model_id": model_id,
-                "seen": True,
-            }
 
     def _sync_queries(
         self,

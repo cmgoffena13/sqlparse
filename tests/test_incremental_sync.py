@@ -181,7 +181,7 @@ def test_incremental_audit_edit_skips_columns_loads(
         db.close()
 
 
-def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
+def test_incremental_model_edit_skips_macro_audit_signal_materialization_definition_snapshots(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -190,10 +190,11 @@ def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
     processor = ProjectProcessor(db, root)
     try:
         processor.process(full=True)
-        calls = {"macros": 0, "audits": 0, "signals": 0}
+        calls = {"macros": 0, "audits": 0, "signals": 0, "materializations": 0}
         real_macros = ProjectDB.get_macros_snapshot
         real_audits = ProjectDB.get_audits_snapshot
         real_signals = ProjectDB.get_signals_snapshot
+        real_mats = ProjectDB.get_materializations_snapshot
 
         def tracking_macros(self: ProjectDB) -> object:
             calls["macros"] += 1
@@ -207,15 +208,20 @@ def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
             calls["signals"] += 1
             return real_signals(self)
 
+        def tracking_mats(self: ProjectDB) -> object:
+            calls["materializations"] += 1
+            return real_mats(self)
+
         monkeypatch.setattr(ProjectDB, "get_macros_snapshot", tracking_macros)
         monkeypatch.setattr(ProjectDB, "get_audits_snapshot", tracking_audits)
         monkeypatch.setattr(ProjectDB, "get_signals_snapshot", tracking_signals)
+        monkeypatch.setattr(ProjectDB, "get_materializations_snapshot", tracking_mats)
         customers = root / "models" / "customers.sql"
         _mutate_customers_query(customers)
         time.sleep(0.01)
         processor.process()
         assert processor.files_indexed == 1
-        assert calls == {"macros": 0, "audits": 0, "signals": 0}
+        assert calls == {"macros": 0, "audits": 0, "signals": 0, "materializations": 0}
         customers_id = db.connection.execute(
             "SELECT id FROM models WHERE qualified_name = ?",
             (CUSTOMERS_FQN,),
@@ -227,6 +233,39 @@ def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
             ).fetchone()["n"]
             > 0
         )
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_materialization_edit_syncs_defs_without_model_link_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        calls = {"materializations": 0, "delete_for_models": 0}
+        real_mats = ProjectDB.get_materializations_snapshot
+        real_delete = ProjectDB.delete_model_materializations_for_models
+
+        def tracking_mats(self: ProjectDB) -> object:
+            calls["materializations"] += 1
+            return real_mats(self)
+
+        def tracking_delete(self: ProjectDB, model_ids: list[int]) -> None:
+            calls["delete_for_models"] += 1
+            real_delete(self, model_ids)
+
+        monkeypatch.setattr(ProjectDB, "get_materializations_snapshot", tracking_mats)
+        monkeypatch.setattr(ProjectDB, "delete_model_materializations_for_models", tracking_delete)
+        mat = root / "materializations" / "pass_through.py"
+        mat.write_text(mat.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        time.sleep(0.01)
+        processor.process()
+        assert calls == {"materializations": 1, "delete_for_models": 0}
     finally:
         processor.close()
         db.close()
