@@ -102,6 +102,45 @@ def test_incremental_model_edit_skips_macro_file_reads_for_unchanged_models(
         db.close()
 
 
+def test_incremental_model_edit_rewrites_lineage_by_model_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        deleted_ids: list[list[int]] = []
+        real_delete = ProjectDB.delete_column_lineage_for_models
+
+        def tracking_delete(self: ProjectDB, model_ids: list[int]) -> None:
+            deleted_ids.append(list(model_ids))
+            real_delete(self, model_ids)
+
+        monkeypatch.setattr(ProjectDB, "delete_column_lineage_for_models", tracking_delete)
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert processor.files_indexed == 1
+        customers_id = db.connection.execute(
+            "SELECT id FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        ).fetchone()["id"]
+        assert deleted_ids == [[customers_id]]
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM column_lineage WHERE ref_column_model_id = ?",
+                (customers_id,),
+            ).fetchone()["n"]
+            > 0
+        )
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_incremental_process_skips_test_line_span_when_tests_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

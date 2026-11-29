@@ -619,26 +619,10 @@ class ProjectDB:
                 rows,
             )
 
-    def get_column_lineage_snapshot(self) -> dict[str, ColumnLineageSnapshot]:
-        cursor = self.connection.execute(
-            "SELECT id, ref_column_model_id, ref_column_qualified_name, "
-            "source_column_qualified_name, source_line, ref_line, ref_kind, snapshot_hash "
-            "FROM column_lineage"
-        )
-        return {
-            self._column_lineage_key(
-                str(row["ref_column_qualified_name"]),
-                str(row["source_column_qualified_name"]),
-                int(row["source_line"]),
-                int(row["ref_line"]),
-                str(row["ref_kind"]),
-            ): self._column_lineage_snapshot(row)
-            for row in cursor
-        }
-
-    def delete_column_lineage(self, column_lineage: dict[str, ColumnLineageSnapshot]) -> None:
-        reference_ids = [row["id"] for row in column_lineage.values() if not row["seen"]]
-        self.delete_ids("column_lineage", reference_ids)
+    def delete_column_lineage_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM column_lineage WHERE ref_column_model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
 
     def get_tests_snapshot(self) -> dict[str, TestSnapshot]:
         cursor = self.connection.execute("SELECT id, file_id, name, snapshot_hash FROM tests")
@@ -789,14 +773,6 @@ class ProjectDB:
         return {
             "materialization_name": str(row["materialization_name"]),
             "model_id": int(row["model_id"]),
-            "seen": False,
-        }
-
-    def _column_lineage_snapshot(self, row: sqlite3.Row) -> ColumnLineageSnapshot:
-        return {
-            "id": int(row["id"]),
-            "ref_column_model_id": int(row["ref_column_model_id"]),
-            "snapshot_hash": str(row["snapshot_hash"]),
             "seen": False,
         }
 

@@ -253,34 +253,32 @@ class SQLMeshParser:
         self.db.delete_test_references(test_references_snapshot)
         self.db.delete_tests(tests_snapshot)
 
-        column_lineage_snapshot = self.db.get_column_lineage_snapshot()
-        lineage_by_model: dict[int, list[ColumnLineageSnapshot]] = {}
-        for prior_lineage in column_lineage_snapshot.values():
-            lineage_by_model.setdefault(prior_lineage["ref_column_model_id"], []).append(
-                prior_lineage
-            )
+        stale_lineage_model_ids = [
+            models_snapshot[model_qualified_name(model)]["id"] for model in extract_models
+        ]
+        stale_lineage_model_ids.extend(
+            row["id"] for row in models_snapshot.values() if not row["seen"]
+        )
+        if stale_lineage_model_ids:
+            self.db.delete_column_lineage_for_models(stale_lineage_model_ids)
+        column_lineage_snapshot: dict[str, ColumnLineageSnapshot] = {}
         column_name_index = build_column_name_index(columns_snapshot)
         model_name_to_id = {
             model_qualified_name(synced): models_snapshot[model_qualified_name(synced)]["id"]
             for synced in self.context.models.values()
             if model_qualified_name(synced) in models_snapshot
         }
-        for model in self.context.models.values():
-            if model_qualified_name(model) in lineage_refs:
-                self._sync_column_lineage(
-                    model,
-                    models_snapshot,
-                    columns_snapshot,
-                    column_lineage_snapshot,
-                    lineage_refs[model_qualified_name(model)],
-                    column_name_index,
-                    model_name_to_id,
-                )
-            else:
-                model_id = models_snapshot[model_qualified_name(model)]["id"]
-                self._retain_model_lineage(lineage_by_model.get(model_id, []))
+        for model in extract_models:
+            self._sync_column_lineage(
+                model,
+                models_snapshot,
+                columns_snapshot,
+                column_lineage_snapshot,
+                lineage_refs[model_qualified_name(model)],
+                column_name_index,
+                model_name_to_id,
+            )
 
-        self.db.delete_column_lineage(column_lineage_snapshot)
         self.db.delete_search_docs(search_docs_snapshot)
         self.db.delete_columns(columns_snapshot)
         self.db.delete_queries(queries_snapshot)
@@ -661,13 +659,6 @@ class SQLMeshParser:
         for prior in columns:
             prior["seen"] = True
         for prior in search_docs:
-            prior["seen"] = True
-
-    def _retain_model_lineage(
-        self,
-        lineage_rows: list[ColumnLineageSnapshot],
-    ) -> None:
-        for prior in lineage_rows:
             prior["seen"] = True
 
     def _model_query_spans(
