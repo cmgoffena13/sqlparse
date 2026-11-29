@@ -265,12 +265,11 @@ def run_profile(root: Path, out: Path | None) -> int:
         ),
     ]
 
-    db = ProjectDB(root, apply_schema=False)
+    db = ProjectDB(root)
     processor: ProjectProcessor | None = None
     wall_s = 0.0
     try:
         started = time.perf_counter()
-        db.recreate_schema()
         processor = ProjectProcessor(db, root)
         processor.process(full=True)
         wall_s = time.perf_counter() - started

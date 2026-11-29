@@ -104,6 +104,12 @@ class SQLMeshParser:
         self.db.bulk_insert(self.batches)
         self.batches = self._new_batches()
 
+    def reset_index_state(self) -> None:
+        self.batches = self._new_batches()
+        self._gateway_ids = {}
+        self._project_defaults = {}
+        self._query_ids = {}
+
     def _extract_models(
         self, models: list[Model], *, show_progress: bool = False
     ) -> dict[str, ModelExtractBundle]:
@@ -153,7 +159,7 @@ class SQLMeshParser:
             *[model_qualified_name(model) for model in extracted_models],
             *[name for name, row in models_snapshot.items() if not row["seen"]],
         ]
-        if doc_model_names:
+        if doc_model_names and not full:
             self.db.delete_search_docs_for_models(doc_model_names)
         queries_snapshot, columns_snapshot, columns_index = self._load_query_column_state(
             full=full,
@@ -173,7 +179,7 @@ class SQLMeshParser:
             extracted_models,
             models_snapshot,
             bundles,
-            link_model_ids,
+            [] if full else link_model_ids,
             known_macros,
             known_audits,
             known_signals,
@@ -200,7 +206,7 @@ class SQLMeshParser:
             columns_index,
             lineage_refs,
             extracted_ids,
-            link_model_ids,
+            [] if full else link_model_ids,
             full=full,
         )
         self._finalize_sync(
@@ -285,19 +291,13 @@ class SQLMeshParser:
         queries_snapshot: dict[str, QuerySnapshot] = {}
         columns_snapshot: dict[str, ColumnSnapshot] = {}
         columns_index: dict[str, ColumnSnapshot] = {}
-        if full:
-            queries_snapshot = self.db.get_queries_snapshot_for_models(None)
-            for prior_query in queries_snapshot.values():
-                self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
-            columns_snapshot = self.db.get_columns_snapshot_for_models(None)
-            columns_index = self.db.get_columns_id_index()
-        elif extracted_ids:
+        if not full and extracted_ids:
             queries_snapshot = self.db.get_queries_snapshot_for_models(extracted_ids)
             for prior_query in queries_snapshot.values():
                 self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
             columns_snapshot = self.db.get_columns_snapshot_for_models(extracted_ids)
             columns_index = self.db.get_columns_id_index()
-        elif sync_tests:
+        elif not full and sync_tests:
             columns_index = self.db.get_columns_id_index()
         return queries_snapshot, columns_snapshot, columns_index
 
@@ -389,22 +389,26 @@ class SQLMeshParser:
         columns_index: dict[str, ColumnSnapshot],
         test_file_ids: list[int] | None,
     ) -> None:
-        tests_snapshot = self.db.get_tests_snapshot_for_files(test_file_ids)
-        scoped_test_ids = (
-            None if test_file_ids is None else [row["id"] for row in tests_snapshot.values()]
-        )
-        test_references_snapshot = (
-            self.db.get_test_references_snapshot_for_tests(scoped_test_ids)
-            if scoped_test_ids is None or scoped_test_ids
-            else {}
-        )
+        if test_file_ids is None:
+            tests_snapshot: dict[str, TestSnapshot] = {}
+            test_references_snapshot: dict[str, TestReferenceSnapshot] = {}
+            file_ids = None
+        else:
+            tests_snapshot = self.db.get_tests_snapshot_for_files(test_file_ids)
+            scoped_test_ids = [row["id"] for row in tests_snapshot.values()]
+            test_references_snapshot = (
+                self.db.get_test_references_snapshot_for_tests(scoped_test_ids)
+                if scoped_test_ids
+                else {}
+            )
+            file_ids = set(test_file_ids)
         self._rescan_tests(
             files_snapshot,
             models_snapshot,
             columns_index,
             tests_snapshot,
             test_references_snapshot,
-            file_ids=None if test_file_ids is None else set(test_file_ids),
+            file_ids=file_ids,
         )
         self.db.delete_test_references(test_references_snapshot)
         self.db.delete_tests(tests_snapshot)

@@ -38,10 +38,9 @@ def _run_init(root: Path) -> int:
     from src.db import ProjectDB
     from src.processor import ProjectProcessor
 
-    db = ProjectDB(root, apply_schema=False)
+    db = ProjectDB(root)
     processor: ProjectProcessor | None = None
     try:
-        db.recreate_schema()
         processor = ProjectProcessor(db, root)
         processor.process(full=True)
     finally:

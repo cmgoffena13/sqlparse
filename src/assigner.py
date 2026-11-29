@@ -18,6 +18,9 @@ class GlobalIDAssigner:
         for table in self.tables:
             self._init_table(table, self.db.table_max_id(table) + 1)
 
+    def reset(self) -> None:
+        self._get_starter_ids()
+
     def reserve(self, table: str, count: int) -> tuple[int, ...]:
         with self._lock:
             start_id = self._counters[table]

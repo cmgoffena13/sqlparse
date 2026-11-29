@@ -378,14 +378,14 @@ def test_incremental_model_edit_refreshes_upstream_relation_counts(
         db.close()
 
 
-def test_full_sync_uses_unscoped_reads_with_scoped_deletes(
+def test_full_sync_skips_prior_query_loads_and_updates_all_relation_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
     shutil.copytree(FIXTURE_PROJECT, root)
     db = ProjectDB(root)
     processor = ProjectProcessor(db, root)
-    query_scopes: list[list[int] | None] = []
+    query_scopes: list[list[int]] = []
     relation_scopes: list[list[int] | None] = []
     lineage_deletes: list[list[int]] = []
     doc_deletes: list[list[str]] = []
@@ -394,8 +394,8 @@ def test_full_sync_uses_unscoped_reads_with_scoped_deletes(
     real_lineage_delete = ProjectDB.delete_column_lineage_for_models
     real_doc_delete = ProjectDB.delete_search_docs_for_models
 
-    def tracking_queries(self: ProjectDB, model_ids: list[int] | None) -> object:
-        query_scopes.append(model_ids)
+    def tracking_queries(self: ProjectDB, model_ids: list[int]) -> object:
+        query_scopes.append(list(model_ids))
         return real_queries(self, model_ids)
 
     def tracking_relations(self: ProjectDB, model_ids: list[int] | None) -> None:
@@ -419,12 +419,10 @@ def test_full_sync_uses_unscoped_reads_with_scoped_deletes(
     finally:
         processor.close()
         db.close()
-    assert None in query_scopes
+    assert query_scopes == []
     assert None in relation_scopes
-    assert lineage_deletes
-    assert all(isinstance(ids, list) and ids for ids in lineage_deletes)
-    assert doc_deletes
-    assert all(isinstance(names, list) and names for names in doc_deletes)
+    assert lineage_deletes == []
+    assert doc_deletes == []
 
 
 def test_incremental_model_edit_scopes_queries_and_wipes_search_docs(

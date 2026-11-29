@@ -206,6 +206,14 @@ class ProjectProcessor:
         for entry in self.files_snapshot.values():
             entry["seen"] = False
 
+    def _begin_full_reindex(self) -> None:
+        self.db.recreate_schema()
+        self.directories_snapshot = {}
+        self.files_snapshot = {}
+        self.db_batches = self._new_batches()
+        self.assigner.reset()
+        self.parser.reset_index_state()
+
     def process(self, full: bool = False) -> None:
         with self._lock:
             self._process_unlocked(full)
@@ -221,6 +229,8 @@ class ProjectProcessor:
 
     def _process_unlocked(self, full: bool = False) -> None:
         start_time = time.perf_counter() if self.start_time is None else self.start_time
+        if full:
+            self._begin_full_reindex()
         self._reset_run_state()
         root_s = str(self.root)
         for directory_path, directory_names, file_names in os.walk(root_s):

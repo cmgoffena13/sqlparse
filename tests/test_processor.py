@@ -83,6 +83,30 @@ def test_sync_flushes_every_batch_size(monkeypatch: pytest.MonkeyPatch) -> None:
         db.close()
 
 
+def test_full_process_recreates_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    recreates: list[int] = []
+    real_recreate = ProjectDB.recreate_schema
+
+    def tracking_recreate(self: ProjectDB) -> None:
+        recreates.append(1)
+        real_recreate(self)
+
+    monkeypatch.setattr(ProjectDB, "recreate_schema", tracking_recreate)
+    try:
+        processor.process(full=True)
+        assert recreates == [1]
+        assert db.fetch("SELECT COUNT(*) AS c FROM models")[0]["c"] > 0
+        processor.process()
+        assert recreates == [1]
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_full_sync_extracts_each_model_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from sqlmesh.core.model import Model
 
@@ -109,7 +133,7 @@ def test_full_sync_extracts_each_model_once(monkeypatch: pytest.MonkeyPatch) -> 
         db.close()
 
 
-def test_second_full_sync_skips_prepare_when_model_hashes_match(
+def test_second_full_sync_rebuilds_after_schema_recreate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from sqlmesh.core.model import Model
@@ -129,22 +153,11 @@ def test_second_full_sync_skips_prepare_when_model_hashes_match(
     processor = ProjectProcessor(db, FIXTURE_PROJECT)
     try:
         processor.process(full=True)
-        rows = {
-            str(row["qualified_name"]): dict(row)
-            for row in db.fetch("SELECT qualified_name, data_hash, metadata_hash FROM models")
-        }
-        customers = next(
-            model
-            for model in processor.parser.context.models.values()
-            if model.name == "sushi.customers"
-        )
-        assert rows[CUSTOMERS_FQN]["data_hash"] == customers.data_hash
-        assert rows[CUSTOMERS_FQN]["metadata_hash"] == customers.metadata_hash
         first_prepare_count = len(prepared_names)
         assert first_prepare_count > 0
         lineage_before = db.fetch("SELECT COUNT(*) AS c FROM column_lineage")[0]["c"]
         processor.process(full=True)
-        assert len(prepared_names) == first_prepare_count
+        assert len(prepared_names) == first_prepare_count * 2
         assert db.fetch("SELECT COUNT(*) AS c FROM column_lineage")[0]["c"] == lineage_before
     finally:
         processor.close()
