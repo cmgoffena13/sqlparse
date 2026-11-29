@@ -3,10 +3,11 @@ from typing import TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
-from sqlglot.lineage import Node, lineage
+from sqlglot.errors import SqlglotError
+from sqlglot.lineage import Node
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify import qualify
-from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.optimizer.scope import Scope, ScopeType, find_all_in_scope, traverse_scope
 from sqlmesh.core.model import Model
 
 from src.parse.model_utils import model_qualified_name
@@ -913,6 +914,364 @@ def _lineage_node_qn(
     return resolved
 
 
+def _lineage_select(
+    column: str | int,
+    selectable: exp.Selectable,
+    scope: Scope,
+    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]],
+    dialect: str,
+) -> exp.Expr:
+    if isinstance(column, int) and column >= len(selectable.selects):
+        raise SqlglotError(
+            "Cannot find column's source with index "
+            f"{column} in query: {selectable.sql(dialect=dialect)}"
+        )
+    return (
+        selectable.selects[column]
+        if isinstance(column, int)
+        else _named_lineage_select(column, selectable, scope, scope_meta)
+    )
+
+
+def _named_lineage_select(
+    column: str,
+    selectable: exp.Selectable,
+    scope: Scope,
+    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]],
+) -> exp.Expr:
+    scope_id = id(scope)
+    meta = scope_meta.get(scope_id)
+    if meta is None:
+        select_by_name: dict[str, exp.Expr] = {}
+        for projection in selectable.selects:
+            select_by_name.setdefault(projection.alias_or_name, projection)
+        meta = (bool(selectable.is_star), select_by_name)
+        scope_meta[scope_id] = meta
+    is_star, select_by_name = meta
+    select = select_by_name.get(column)
+    if select is None:
+        select = exp.Star() if is_star else scope.expression
+    return select
+
+
+def _setop_column_index(column: str | int, selectable: exp.Selectable) -> int:
+    index = column if isinstance(column, int) else -1
+    if not isinstance(column, int):
+        for position, projection in enumerate(selectable.selects):
+            if projection.alias_or_name == column or projection.is_star:
+                index = position
+                break
+    if index == -1:
+        raise ValueError(f"Could not find {column} in {selectable}")
+    return index
+
+
+def _lineage_source_columns(
+    select: exp.Expr,
+    source_expression: exp.Expr,
+    scope: Scope,
+) -> tuple[set[exp.Column], dict[str, str]]:
+    source_columns = set(find_all_in_scope(select, exp.Column))
+    derived_tables: list[exp.Expr] = []
+    if isinstance(source_expression, exp.UDTF):
+        source_columns |= set(source_expression.find_all(exp.Column))
+        for source in scope.sources.values():
+            parent = source.expression.parent if isinstance(source, Scope) else None
+            if isinstance(source, Scope) and source.is_derived_table and parent is not None:
+                derived_tables.append(parent)
+    else:
+        derived_tables = list(scope.derived_tables)
+    source_names = {
+        table.alias: table.comments[0].split()[1]
+        for table in derived_tables
+        if table.comments and table.comments[0].startswith("source: ")
+    }
+    return source_columns, source_names
+
+
+def _lineage_pivot(scope: Scope) -> exp.Pivot | None:
+    pivots = scope.pivots
+    return pivots[0] if len(pivots) == 1 and not pivots[0].unpivot else None
+
+
+def _pivot_column_mapping(
+    pivot: exp.Pivot | None,
+) -> tuple[list[exp.Expr], dict[str, list[exp.Column]]]:
+    columns = list(pivot.args["columns"]) if pivot is not None else []
+    mapping: dict[str, list[exp.Column]] = {}
+    if pivot is not None:
+        agg_count = len(pivot.expressions)
+        for index, agg in enumerate(pivot.expressions):
+            agg_columns = list(agg.find_all(exp.Column))
+            for column_index in range(index, len(columns), agg_count):
+                mapping[columns[column_index].name] = agg_columns
+    return columns, mapping
+
+
+def _reference_node_name(
+    scope: Scope,
+    column_source: Scope,
+    table: str,
+    source_names: dict[str, str],
+) -> str | None:
+    reference = None
+    if column_source.scope_type == ScopeType.DERIVED_TABLE and table not in source_names:
+        reference = table
+    elif column_source.scope_type == ScopeType.CTE:
+        selected = scope.selected_sources.get(table)
+        selected_node = selected[0] if selected is not None else None
+        reference = selected_node.name if selected_node is not None else None
+    return reference
+
+
+def _root_lineage_nodes(scope: Scope, dialect: str) -> dict[str, Node]:
+    cache: dict[tuple[str | int, int, str | None, str | None, str | None], Node] = {}
+    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] = {}
+    selectable = cast(exp.Selectable, scope.expression)
+    nodes: dict[str, Node] = {}
+    for projection in selectable.selects:
+        name = projection.alias_or_name
+        if not name:
+            raise SqlglotError(
+                f"Cannot fetch lineage for unnamed projection: {projection.sql(dialect=dialect)}."
+            )
+        nodes[name] = _first_hop_node(
+            name,
+            scope,
+            dialect,
+            cache,
+            scope_meta,
+            scope_name=None,
+            upstream=None,
+            source_name=None,
+            reference_node_name=None,
+            expand=True,
+        )
+    return nodes
+
+
+def _first_hop_node(
+    column: str | int,
+    scope: Scope,
+    dialect: str,
+    cache: dict[tuple[str | int, int, str | None, str | None, str | None], Node],
+    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]],
+    *,
+    scope_name: str | None,
+    upstream: Node | None,
+    source_name: str | None,
+    reference_node_name: str | None,
+    expand: bool,
+) -> Node:
+    cache_key = (column, id(scope), scope_name, source_name, reference_node_name)
+    cached = cache.get(cache_key)
+    if cached is not None:
+        if upstream is not None:
+            upstream.downstream.append(cached)
+        result = cached
+    else:
+        selectable = cast(exp.Selectable, scope.expression)
+        select = _lineage_select(column, selectable, scope, scope_meta, dialect)
+        inner_scopes = list(scope.subquery_scopes)
+        if isinstance(scope.expression, exp.Subquery) and inner_scopes:
+            result = _first_hop_node(
+                column,
+                inner_scopes[0],
+                dialect,
+                cache,
+                scope_meta,
+                scope_name=scope_name,
+                upstream=upstream,
+                source_name=source_name,
+                reference_node_name=reference_node_name,
+                expand=expand,
+            )
+            if result is not upstream:
+                cache[cache_key] = result
+        elif isinstance(scope.expression, exp.SetOperation):
+            created = upstream is None
+            setop = (
+                upstream
+                if upstream is not None
+                else Node(
+                    name=type(scope.expression).__name__.upper(),
+                    source=scope.expression,
+                    expression=select,
+                )
+            )
+            index = _setop_column_index(column, selectable)
+            for branch in scope.union_scopes:
+                _first_hop_node(
+                    index,
+                    branch,
+                    dialect,
+                    cache,
+                    scope_meta,
+                    scope_name=scope_name,
+                    upstream=setop,
+                    source_name=source_name,
+                    reference_node_name=reference_node_name,
+                    expand=False,
+                )
+            if created:
+                cache[cache_key] = setop
+            result = setop
+        else:
+            result = Node(
+                name=f"{scope_name}.{column}" if scope_name else str(column),
+                source=scope.expression,
+                expression=select,
+                source_name=source_name or "",
+                reference_node_name=reference_node_name or "",
+            )
+            if upstream is not None:
+                upstream.downstream.append(result)
+            if expand:
+                _expand_lineage_node(
+                    result,
+                    select,
+                    scope,
+                    dialect,
+                    cache,
+                    scope_meta,
+                    source_name,
+                    reference_node_name,
+                )
+            cache[cache_key] = result
+    return result
+
+
+def _expand_lineage_node(
+    node: Node,
+    select: exp.Expr,
+    scope: Scope,
+    dialect: str,
+    cache: dict[tuple[str | int, int, str | None, str | None, str | None], Node],
+    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]],
+    source_name: str | None,
+    reference_node_name: str | None,
+) -> None:
+    link_name = reference_node_name
+    subquery_scopes = {
+        id(subquery_scope.expression): subquery_scope for subquery_scope in scope.subquery_scopes
+    }
+    for subquery in find_all_in_scope(select, *exp.UNWRAPPED_QUERIES):
+        subquery_scope = subquery_scopes.get(id(subquery))
+        if subquery_scope is not None:
+            for name in subquery.named_selects:
+                _first_hop_node(
+                    name,
+                    subquery_scope,
+                    dialect,
+                    cache,
+                    scope_meta,
+                    scope_name=None,
+                    upstream=node,
+                    source_name=None,
+                    reference_node_name=None,
+                    expand=False,
+                )
+    if isinstance(select, exp.Star):
+        for source in scope.sources.values():
+            source_expr = source.expression if isinstance(source, Scope) else source
+            node.downstream.append(
+                Node(name=select.sql(comments=False), source=source_expr, expression=source_expr)
+            )
+    source_columns, source_names = _lineage_source_columns(select, scope.expression, scope)
+    pivot = _lineage_pivot(scope)
+    pivot_columns, pivot_column_mapping = _pivot_column_mapping(pivot)
+    for column in source_columns:
+        table = column.table
+        column_source = scope.sources.get(table)
+        if isinstance(column_source, Scope):
+            link_name = _reference_node_name(scope, column_source, table, source_names)
+            _first_hop_node(
+                column.name,
+                column_source,
+                dialect,
+                cache,
+                scope_meta,
+                scope_name=table,
+                upstream=node,
+                source_name=source_names.get(table) or source_name,
+                reference_node_name=link_name,
+                expand=False,
+            )
+        elif pivot is not None and pivot.alias_or_name == column.table:
+            _append_pivot_lineage(
+                node,
+                column,
+                pivot,
+                pivot_columns,
+                pivot_column_mapping,
+                scope,
+                dialect,
+                cache,
+                scope_meta,
+                source_name,
+                source_names,
+                link_name,
+            )
+        else:
+            column_expr = column_source or exp.Placeholder()
+            node.downstream.append(
+                Node(
+                    name=column.sql(comments=False),
+                    source=column_expr,
+                    expression=column_expr,
+                )
+            )
+
+
+def _append_pivot_lineage(
+    node: Node,
+    column: exp.Column,
+    pivot: exp.Pivot,
+    pivot_columns: list[exp.Expr],
+    pivot_column_mapping: dict[str, list[exp.Column]],
+    scope: Scope,
+    dialect: str,
+    cache: dict[tuple[str | int, int, str | None, str | None, str | None], Node],
+    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]],
+    source_name: str | None,
+    source_names: dict[str, str],
+    link_name: str | None,
+) -> None:
+    downstream_columns: list[exp.Column] = []
+    if any(column.name == pivot_column.name for pivot_column in pivot_columns):
+        downstream_columns.extend(pivot_column_mapping[column.name])
+    else:
+        pivot_parent = pivot.parent
+        downstream_columns.append(
+            exp.column(column.this, table=pivot_parent.alias_or_name if pivot_parent else "")
+        )
+    for downstream_column in downstream_columns:
+        table = downstream_column.table
+        column_source = scope.sources.get(table)
+        if isinstance(column_source, Scope):
+            _first_hop_node(
+                downstream_column.name,
+                column_source,
+                dialect,
+                cache,
+                scope_meta,
+                scope_name=table,
+                upstream=node,
+                source_name=source_names.get(table) or source_name,
+                reference_node_name=link_name,
+                expand=False,
+            )
+        else:
+            column_expr = column_source or exp.Placeholder()
+            node.downstream.append(
+                Node(
+                    name=downstream_column.sql(comments=False),
+                    source=column_expr,
+                    expression=column_expr,
+                )
+            )
+
+
 def _emit_root_lineage_refs(
     refs: list[ExtractedColumnReference],
     *,
@@ -920,21 +1279,12 @@ def _emit_root_lineage_refs(
     query: exp.Query,
     dialect: str,
     default_catalog: str | None,
-    schema: dict | None,
     scopes: list[Scope] | None = None,
 ) -> None:
     walked = scopes if scopes is not None else list(traverse_scope(query))
     root_scope = next(scope for scope in walked if scope.is_root)
     query_name = final_query_name(model_name)
-    nodes = lineage(
-        None,
-        query,
-        dialect=dialect,
-        schema=schema,
-        scope=root_scope,
-        copy=False,
-        allow_partial_qualification=True,
-    )
+    nodes = _root_lineage_nodes(root_scope, dialect)
     for expression in _select_projections(cast(exp.Expression, root_scope.expression)):
         name = expression.alias_or_name
         node = nodes[name]
@@ -1015,7 +1365,6 @@ def extract_model_column_references(
             query=prepared_query.qualified,
             dialect=dialect,
             default_catalog=default_catalog,
-            schema=prepared_query.mapping_schema,
             scopes=walked,
         )
     return refs

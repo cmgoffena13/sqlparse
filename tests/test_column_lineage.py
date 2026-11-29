@@ -1,14 +1,29 @@
 import shutil
 from pathlib import Path
+from typing import cast
 
 import pytest
+import sqlglot
+from sqlglot import exp
+from sqlglot.lineage import lineage
+from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.scope import traverse_scope
 from sqlmesh.core.context import Context
 
 from src.db import ProjectDB
 from src.parse.column_lineage import (
+    ExtractedColumnReference,
+    _append_reference,
+    _emit_root_lineage_refs,
+    _lineage_node_qn,
+    _projection_from_table,
+    _qualified_name,
+    _ref_kind,
+    _select_projections,
     extract_model_column_references,
     extract_model_columns,
     extract_model_queries,
+    final_query_name,
     prepare_model_query,
 )
 from src.parse.model_utils import model_qualified_name
@@ -340,3 +355,107 @@ def test_date_expression_join_syncs_column_lineage(tmp_path: Path) -> None:
     assert (
         "memory.marketing.checkout/$marketing_views/memory.marketing.page_views.event_date_et"
     ) in refs
+
+
+ROOT_LINEAGE_SCHEMA = {
+    "src": {"id": "INT", "name": "TEXT", "category": "TEXT", "value": "INT"},
+    "t": {"id": "INT", "name": "TEXT"},
+    "u": {"id": "INT"},
+    "customers": {"customer_id": "INT"},
+}
+ROOT_LINEAGE_FIXTURES = sorted(
+    (Path(__file__).resolve().parent / "fixtures" / "root_lineage").glob("*.sql")
+)
+
+
+def _full_lineage_refs(sql: str) -> list[tuple[object, ...]]:
+    expression = cast(
+        exp.Query,
+        qualify(
+            sqlglot.parse_one(sql, dialect="bigquery"),
+            dialect="bigquery",
+            schema=cast(dict[str, object], ROOT_LINEAGE_SCHEMA),
+            validate_qualify_columns=False,
+            allow_partial_qualification=True,
+        ),
+    )
+    scopes = list(traverse_scope(expression))
+    root_scope = next(scope for scope in scopes if scope.is_root)
+    model_name = "memory.sushi.model"
+    query_name = final_query_name(model_name)
+    nodes = lineage(
+        None,
+        expression,
+        dialect="bigquery",
+        schema=ROOT_LINEAGE_SCHEMA,
+        scope=root_scope,
+        copy=False,
+        trim_selects=True,
+        allow_partial_qualification=True,
+    )
+    refs: list[ExtractedColumnReference] = []
+    for projection in _select_projections(cast(exp.Expression, root_scope.expression)):
+        name = projection.alias_or_name
+        node = nodes[name]
+        ref_qn = _qualified_name(
+            query_name,
+            _projection_from_table(
+                root_scope, projection, default_catalog=None, dialect="bigquery"
+            ),
+            name,
+            "bigquery",
+        )
+        kind = _ref_kind(cast(exp.Expression, node.expression))
+        for child in node.downstream:
+            source = _lineage_node_qn(
+                model_name,
+                root_scope,
+                child,
+                default_catalog=None,
+                dialect="bigquery",
+            )
+            if source is not None:
+                source_query_name, source_qn = source
+                _append_reference(
+                    refs,
+                    ref_query_name=query_name,
+                    ref_qn=ref_qn,
+                    source_query_name=source_query_name,
+                    source_qn=source_qn,
+                    ref_expression=cast(exp.Expression, node.expression),
+                    source_expression=cast(exp.Expression, child.expression),
+                    dialect="bigquery",
+                    ref_kind=kind,
+                )
+    return [tuple(sorted(ref.items())) for ref in refs]
+
+
+def _emitted_lineage_refs(sql: str) -> list[tuple[object, ...]]:
+    expression = cast(
+        exp.Query,
+        qualify(
+            sqlglot.parse_one(sql, dialect="bigquery"),
+            dialect="bigquery",
+            schema=cast(dict[str, object], ROOT_LINEAGE_SCHEMA),
+            validate_qualify_columns=False,
+            allow_partial_qualification=True,
+        ),
+    )
+    refs: list[ExtractedColumnReference] = []
+    _emit_root_lineage_refs(
+        refs,
+        model_name="memory.sushi.model",
+        query=expression,
+        dialect="bigquery",
+        default_catalog=None,
+        scopes=list(traverse_scope(expression)),
+    )
+    return [tuple(sorted(ref.items())) for ref in refs]
+
+
+@pytest.mark.parametrize("sql_path", ROOT_LINEAGE_FIXTURES, ids=lambda path: path.stem)
+def test_root_lineage_refs_match_full_sqlglot_lineage(sql_path: Path) -> None:
+    sql = sql_path.read_text(encoding="utf-8")
+    expected = _full_lineage_refs(sql)
+    assert expected
+    assert sorted(_emitted_lineage_refs(sql)) == sorted(expected)

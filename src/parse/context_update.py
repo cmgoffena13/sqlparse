@@ -178,15 +178,83 @@ def update_context(
                 if path not in model_paths:
                     model_paths.append(path)
             if not model_paths:
-                _rebuild_dag_and_schemas(context, [])
+                _rebuild_dag_and_schemas(context, [], set(), True)
         if model_paths:
             incremental_model_update(context, root, model_paths)
         updated = True
     return updated
 
 
+def _definition_hashes(model: Model) -> tuple[str, str]:
+    saved_data = model._data_hash
+    saved_meta = model._metadata_hash
+    saved_schema = dict(model.mapping_schema)
+    model._data_hash = None
+    model._metadata_hash = None
+    model.set_mapping_schema({})
+    result = (model.data_hash, model.metadata_hash)
+    model._data_hash = saved_data
+    model._metadata_hash = saved_meta
+    model.set_mapping_schema(saved_schema)
+    return result
+
+
+def _columns_signature(model: Model) -> tuple[tuple[str, str], ...]:
+    columns = model.columns_to_types
+    result: tuple[tuple[str, str], ...] = ()
+    if columns is not None:
+        result = tuple((name, dtype.sql(dialect=model.dialect)) for name, dtype in columns.items())
+    return result
+
+
+def _models_for_paths(context: Context, paths: list[Path]) -> list[Model]:
+    path_set = {path.resolve() for path in paths}
+    result: list[Model] = []
+    for model in context._models.values():
+        model_path = model._path
+        if model_path is not None and Path(str(model_path)).resolve() in path_set:
+            result.append(model)
+    return result
+
+
+def _patch_dag(context: Context, removed_fqns: set[str], rebind_models: list[Model]) -> None:
+    if removed_fqns or rebind_models:
+        dag = context.dag
+        dag._sorted = None
+        dag._upstream.clear()
+        for fqn in removed_fqns:
+            still_needed = False
+            for model in context._models.values():
+                if fqn in model.depends_on:
+                    still_needed = True
+                    break
+            if still_needed:
+                dag._dag[fqn] = set()
+            else:
+                dag._dag.pop(fqn, None)
+                for deps in dag._dag.values():
+                    deps.discard(fqn)
+        for model in rebind_models:
+            deps = set(model.depends_on)
+            dag._dag[model.fqn] = deps
+            for dep in deps:
+                if dep not in dag._dag:
+                    dag._dag[dep] = set()
+
+
 def incremental_model_update(context: Context, root: Path, relative_paths: list[str]) -> None:
     existing, deleted = _split_existing_deleted(root, relative_paths)
+    prior_paths = existing + deleted
+    prior_models = {
+        model.fqn: (
+            *_definition_hashes(model),
+            dict(model.mapping_schema),
+            _columns_signature(model),
+            set(model.depends_on),
+        )
+        for model in _models_for_paths(context, prior_paths)
+    }
+    removed_fqns = {model.fqn for model in _models_for_paths(context, deleted)}
     refreshed: list[Model] = []
     by_loader = _group_by_loader(context, existing)
     for loader, paths in by_loader.items():
@@ -195,7 +263,34 @@ def incremental_model_update(context: Context, root: Path, relative_paths: list[
         refreshed.extend(_update_model_paths(context, sql_loader, paths, signals))
     if deleted:
         _drop_models_for_paths(context, deleted)
-    _rebuild_dag_and_schemas(context, refreshed)
+    schema_refreshed: list[Model] = []
+    expand_downstream: set[str] = set()
+    rebind_models: list[Model] = []
+    for model in refreshed:
+        previous_model = prior_models.get(model.fqn)
+        data_hash, metadata_hash = _definition_hashes(model)
+        deps = set(model.depends_on)
+        if previous_model is None or previous_model[4] != deps:
+            rebind_models.append(model)
+        if (
+            previous_model is not None
+            and previous_model[0] == data_hash
+            and previous_model[1] == metadata_hash
+        ):
+            model.set_mapping_schema(previous_model[2])
+        else:
+            schema_refreshed.append(model)
+            if previous_model is None:
+                expand_downstream.add(model.fqn)
+            else:
+                saved_schema = dict(model.mapping_schema)
+                model.set_mapping_schema(previous_model[2])
+                columns_changed = previous_model[3] != _columns_signature(model)
+                model.set_mapping_schema(saved_schema)
+                if columns_changed:
+                    expand_downstream.add(model.fqn)
+    _patch_dag(context, removed_fqns, rebind_models)
+    _rebuild_dag_and_schemas(context, schema_refreshed, expand_downstream, False)
 
 
 def _update_macros(context: Context) -> None:
@@ -368,25 +463,33 @@ def _update_model_paths(
     return list(loaded.values())
 
 
-def _rebuild_dag_and_schemas(context: Context, refreshed: list[Model]) -> None:
-    context.dag = DAG()
-    for model in context._models.values():
-        context.dag.add(model.fqn, model.depends_on)
+def _rebuild_dag_and_schemas(
+    context: Context,
+    refreshed: list[Model],
+    expand_downstream: set[str],
+    rebuild_dag: bool,
+) -> None:
+    if rebuild_dag:
+        context.dag = DAG()
+        for model in context._models.values():
+            context.dag.add(model.fqn, model.depends_on)
+    if not refreshed:
+        return
     affected = {model.fqn for model in refreshed}
     for fqn in list(affected):
-        affected.update(context.dag.downstream(fqn))
-    if affected:
-        schema_dag = DAG()
-        for fqn in affected:
-            model = context._models[fqn]
-            schema_dag.add(fqn, {dep for dep in model.depends_on if dep in affected})
-        lookup = set(affected)
-        for fqn in affected:
-            lookup.update(context.dag.upstream(fqn))
-        models = UniqueKeyDict(
-            "models",
-            {fqn: context._models[fqn] for fqn in lookup if fqn in context._models},
-        )
-        update_model_schemas(schema_dag, models, context.cache_dir)
-        for fqn in affected:
-            context._models[fqn].validate_definition()
+        if fqn in expand_downstream:
+            affected.update(context.dag.downstream(fqn))
+    schema_dag = DAG()
+    for fqn in affected:
+        model = context._models[fqn]
+        schema_dag.add(fqn, {dep for dep in model.depends_on if dep in affected})
+    lookup = set(affected)
+    for fqn in affected:
+        lookup.update(context.dag.upstream(fqn))
+    models = UniqueKeyDict(
+        "models",
+        {fqn: context._models[fqn] for fqn in lookup if fqn in context._models},
+    )
+    update_model_schemas(schema_dag, models, context.cache_dir)
+    for fqn in affected:
+        context._models[fqn].validate_definition()

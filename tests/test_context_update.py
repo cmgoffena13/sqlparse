@@ -787,6 +787,110 @@ def test_update_context_signal_change_refreshes_cache_for_models(
         db.close()
 
 
+def test_rebuild_schemas_skips_when_data_and_metadata_hashes_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        context = processor.parser.context
+        customers = next(
+            model
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "customers.sql"
+        )
+        prior_schema = dict(customers.mapping_schema)
+        processed: list[set[str]] = []
+        real_update = update_model_schemas
+
+        def tracking_update(
+            dag: DAG[str], models: UniqueKeyDict[str, Model], cache_dir: Path
+        ) -> None:
+            processed.append({fqn for fqn in dag.graph if fqn in models})
+            real_update(dag, models, cache_dir)
+
+        monkeypatch.setattr(
+            "src.parse.context_update.update_model_schemas",
+            tracking_update,
+        )
+        dag_before = context.dag
+        with project_cwd(root):
+            incremental_model_update(context, root, ["models/customers.sql"])
+        customers_after = next(
+            model
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "customers.sql"
+        )
+    finally:
+        processor.close()
+        db.close()
+    assert processed == []
+    assert customers_after.mapping_schema == prior_schema
+    assert context.dag is dag_before
+
+
+def test_rebuild_schemas_skips_downstream_when_columns_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    install_parse_only_engine_support()
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        context = processor.parser.context
+        processed: list[set[str]] = []
+        real_update = update_model_schemas
+
+        def tracking_update(
+            dag: DAG[str], models: UniqueKeyDict[str, Model], cache_dir: Path
+        ) -> None:
+            processed.append({fqn for fqn in dag.graph if fqn in models})
+            real_update(dag, models, cache_dir)
+
+        monkeypatch.setattr(
+            "src.parse.context_update.update_model_schemas",
+            tracking_update,
+        )
+        customers = root / "models" / "customers.sql"
+        customers.write_text(
+            customers.read_text(encoding="utf-8").replace(
+                "status -- Customer status",
+                "status -- Customer status touched",
+            ),
+            encoding="utf-8",
+        )
+        with project_cwd(root):
+            assert update_context(context, root, {"models/customers.sql"}, set(), db) is True
+        assert len(processed) == 1
+        customers_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "customers.sql"
+        )
+        orders_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "orders.sql"
+        )
+        customer_orders_fqn = next(
+            model.fqn
+            for model in context.models.values()
+            if model._path is not None and Path(str(model._path)).name == "customer_orders.sql"
+        )
+        assert processed[0] == {customers_fqn}
+        assert orders_fqn not in processed[0]
+        assert customer_orders_fqn not in processed[0]
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_rebuild_schemas_only_touches_refreshed_and_dependents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -813,7 +917,10 @@ def test_rebuild_schemas_only_touches_refreshed_and_dependents(
         )
         waiters = root / "models" / "waiters.py"
         waiters.write_text(
-            waiters.read_text(encoding="utf-8") + "\n# touch\n",
+            waiters.read_text(encoding="utf-8").replace(
+                '"waiter_id": "int"',
+                '"waiter_id": "bigint"',
+            ),
             encoding="utf-8",
         )
         with project_cwd(root):
@@ -857,7 +964,10 @@ def test_rebuild_schemas_includes_dependents_of_refreshed_model(
         )
         customers = root / "models" / "customers.sql"
         customers.write_text(
-            customers.read_text(encoding="utf-8") + "\n-- touch\n",
+            customers.read_text(encoding="utf-8").replace(
+                "AS amount,",
+                "AS amount_usd,",
+            ),
             encoding="utf-8",
         )
         with project_cwd(root):
