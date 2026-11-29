@@ -22,10 +22,10 @@ ORDER BY models.qualified_name
 
 
 def get_materialization(
-    db: ProjectDB, file_path: str, materialization_name: str, include_model_refs: bool = False
+    db: ProjectDB, file_path: str, materialization: str, include_model_refs: bool = False
 ) -> str:
     path_key = file_path.strip()
-    name = materialization_name.strip()
+    name = materialization.strip()
     result = "No file path given; pass a materialization file path."
     if path_key and not name:
         result = "No materialization name given; pass a materialization name."

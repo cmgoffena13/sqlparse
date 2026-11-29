@@ -23,7 +23,7 @@ _SKILL_BODY = """\
  - The default catalog name is omitted from data model names and column names.
 
 ## Model
- - ``target`` is the model name or model file path.
+ - ``model`` is the model name or model file path.
     - Ex. ``catalog.schema.customer_orders`` or `models/customer_orders.sql`
 
 ## Query

@@ -10,8 +10,12 @@ from src.sqlparse_mcp.format_utils import (
     with_reads_models_count,
 )
 from src.sqlparse_mcp.model_utils import (
+    ambiguous_model_path_message,
     default_catalog,
+    empty_model_message,
+    is_model_file_path,
     model_not_found_message,
+    normalize_file_path,
     resolve_model_qualified_name,
 )
 
@@ -125,14 +129,8 @@ def _query_lines(
     return lines
 
 
-def _normalize_file_path(target: str, root: Path) -> str:
-    path = Path(target.strip())
-    normalized = path.as_posix()
-    if path.is_absolute():
-        normalized = path.resolve().relative_to(root.resolve()).as_posix()
-    elif normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized
+def _normalize_file_path(path: str, root: Path) -> str:
+    return normalize_file_path(path, root)
 
 
 _MACROS_SQL = """
@@ -229,125 +227,128 @@ def _named_section(title: str, rows: list[tuple[str, str]]) -> list[str]:
     return lines
 
 
-def get_model(db: ProjectDB, target: str) -> str:
-    key = target.strip()
-    result = "No target given; pass a model name or file path."
+def get_model(db: ProjectDB, model: str) -> str:
+    key = model.strip()
+    result = empty_model_message()
     if key:
-        resolved = resolve_model_qualified_name(db, key)
+        from_file = is_model_file_path(key)
         models = (
-            list(db.connection.execute(_MODELS_BY_NAME_SQL, (resolved,)))
-            if resolved is not None
+            list(db.connection.execute(_MODELS_BY_FILE_SQL, (normalize_file_path(key, db.root),)))
+            if from_file
             else []
         )
-        from_file = not models
-        if from_file:
-            file_path = _normalize_file_path(key, db.root)
-            models = list(db.connection.execute(_MODELS_BY_FILE_SQL, (file_path,)))
+        if not from_file:
+            resolved = resolve_model_qualified_name(db, key)
+            models = (
+                list(db.connection.execute(_MODELS_BY_NAME_SQL, (resolved,)))
+                if resolved is not None
+                else []
+            )
         if not models:
             result = model_not_found_message()
+        elif len(models) > 1:
+            result = ambiguous_model_path_message()
         else:
-            blocks: list[str] = []
-            for model in models:
-                model_id = int(model["id"])
-                fetched = list(db.connection.execute(_QUERIES_SQL, (model_id,)))
-                fetched.sort(
-                    key=lambda row: (
-                        int(row["depth"]),
-                        0 if row["line_start"] is None else int(row["line_start"]),
-                        str(row["name"]),
+            entry = models[0]
+            model_id = int(entry["id"])
+            fetched = list(db.connection.execute(_QUERIES_SQL, (model_id,)))
+            fetched.sort(
+                key=lambda row: (
+                    int(row["depth"]),
+                    0 if row["line_start"] is None else int(row["line_start"]),
+                    str(row["name"]),
+                )
+            )
+            labels: list[str] = []
+            span_labels: list[str] = []
+            nodes: list[tuple[int, int]] = []
+            for row in fetched:
+                relative = str(row["name"])
+                label = with_reads_models_count(
+                    kind_counts_label(
+                        {
+                            "select": int(row["select_col_count"]),
+                            "alias": int(row["select_alias_count"]),
+                            "expression": int(row["select_expr_count"]),
+                            "join": int(row["join_statement_count"]),
+                            "where": int(row["where_condition_count"]),
+                            "group": int(row["group_by_col_count"]),
+                            "having": int(row["having_condition_count"]),
+                            "qualify": int(row["qualify_condition_count"]),
+                            "order": int(row["order_by_col_count"]),
+                        },
+                        always=frozenset({"select"}),
+                    ),
+                    int(row["models_read_count"]),
+                )
+                labels.append(f"{relative} ({label})")
+                stored_start = row["line_start"]
+                stored_end = row["line_end"]
+                line_start = 0 if stored_start is None else int(stored_start)
+                line_end = 0 if stored_end is None else int(stored_end)
+                span = line_span(line_start, line_end) if line_end else ""
+                span_labels.append(span)
+                nodes.append((int(row["depth"]), line_start))
+            span_width = max((len(span) for span in span_labels), default=0)
+            spans = [f"{span:<{span_width}}" for span in span_labels]
+            children: dict[int | None, list[int]] = {}
+            for index, parent in enumerate(_parent_indexes(nodes)):
+                children.setdefault(parent, []).append(index)
+            shown = omit_default_catalog(str(entry["qualified_name"]), default_catalog(db))
+            header = f"Model: {shown}" if from_file else f"File: {entry['file_path']}"
+            time_column = entry["time_column"]
+            grain = entry["grain"]
+            facts = _model_facts(
+                str(entry["kind"]),
+                None if time_column is None else str(time_column),
+                None if grain is None else str(grain),
+                int(entry["direct_dependents_count"]),
+                int(entry["direct_dependencies_count"]),
+            )
+            sections: list[list[str]] = [[header, *facts]]
+            tree_lines: list[str] = []
+            for root in children.get(None, []):
+                tree_lines.extend(
+                    _query_lines(
+                        children,
+                        labels,
+                        spans,
+                        root,
+                        "",
+                        attached=False,
+                        is_last=True,
                     )
                 )
-                labels: list[str] = []
-                span_labels: list[str] = []
-                nodes: list[tuple[int, int]] = []
-                for row in fetched:
-                    relative = str(row["name"])
-                    label = with_reads_models_count(
-                        kind_counts_label(
-                            {
-                                "select": int(row["select_col_count"]),
-                                "alias": int(row["select_alias_count"]),
-                                "expression": int(row["select_expr_count"]),
-                                "join": int(row["join_statement_count"]),
-                                "where": int(row["where_condition_count"]),
-                                "group": int(row["group_by_col_count"]),
-                                "having": int(row["having_condition_count"]),
-                                "qualify": int(row["qualify_condition_count"]),
-                                "order": int(row["order_by_col_count"]),
-                            },
-                            always=frozenset({"select"}),
-                        ),
-                        int(row["models_read_count"]),
-                    )
-                    labels.append(f"{relative} ({label})")
-                    stored_start = row["line_start"]
-                    stored_end = row["line_end"]
-                    line_start = 0 if stored_start is None else int(stored_start)
-                    line_end = 0 if stored_end is None else int(stored_end)
-                    span = line_span(line_start, line_end) if line_end else ""
-                    span_labels.append(span)
-                    nodes.append((int(row["depth"]), line_start))
-                span_width = max((len(span) for span in span_labels), default=0)
-                spans = [f"{span:<{span_width}}" for span in span_labels]
-                children: dict[int | None, list[int]] = {}
-                for index, parent in enumerate(_parent_indexes(nodes)):
-                    children.setdefault(parent, []).append(index)
-                shown = omit_default_catalog(str(model["qualified_name"]), default_catalog(db))
-                header = f"Model: {shown}" if from_file else f"File: {model['file_path']}"
-                time_column = model["time_column"]
-                grain = model["grain"]
-                facts = _model_facts(
-                    str(model["kind"]),
-                    None if time_column is None else str(time_column),
-                    None if grain is None else str(grain),
-                    int(model["direct_dependents_count"]),
-                    int(model["direct_dependencies_count"]),
-                )
-                sections: list[list[str]] = [[header, *facts]]
-                tree_lines: list[str] = []
-                for root in children.get(None, []):
-                    tree_lines.extend(
-                        _query_lines(
-                            children,
-                            labels,
-                            spans,
-                            root,
-                            "",
-                            attached=False,
-                            is_last=True,
-                        )
-                    )
-                sections.append(["## SQL Tree", "", *tree_lines])
-                macros = [
-                    (str(row["file_path"]), str(row["macro_name"]))
-                    for row in db.connection.execute(_MACROS_SQL, (model_id,))
-                ]
-                audits = [
-                    (str(row["file_path"]), str(row["audit_name"]))
-                    for row in db.connection.execute(_AUDITS_SQL, (model_id,))
-                ]
-                signals = [
-                    (str(row["file_path"]), str(row["signal_name"]))
-                    for row in db.connection.execute(_SIGNALS_SQL, (model_id,))
-                ]
-                materializations = [
-                    (str(row["file_path"]), str(row["materialization_name"]))
-                    for row in db.connection.execute(_MATERIALIZATIONS_SQL, (model_id,))
-                ]
-                tests = [
-                    (str(row["file_path"]), str(row["test_name"]))
-                    for row in db.connection.execute(_TESTS_SQL, (model_id,))
-                ]
-                sections.append(_named_section("Macro Refs", macros))
-                sections.append(_named_section("Audit Refs", audits))
-                sections.append(_named_section("Signal Refs", signals))
-                sections.append(_named_section("Materialization Refs", materializations))
-                sections.append(_named_section("Test Refs", tests))
-                lines: list[str] = []
-                for section in sections:
-                    if section and lines:
-                        lines.append("")
-                    lines.extend(section)
-                blocks.append("\n".join(lines))
-            result = "\n\n".join(blocks) + "\n"
+            sections.append(["## SQL Tree", "", *tree_lines])
+            macros = [
+                (str(row["file_path"]), str(row["macro_name"]))
+                for row in db.connection.execute(_MACROS_SQL, (model_id,))
+            ]
+            audits = [
+                (str(row["file_path"]), str(row["audit_name"]))
+                for row in db.connection.execute(_AUDITS_SQL, (model_id,))
+            ]
+            signals = [
+                (str(row["file_path"]), str(row["signal_name"]))
+                for row in db.connection.execute(_SIGNALS_SQL, (model_id,))
+            ]
+            materializations = [
+                (str(row["file_path"]), str(row["materialization_name"]))
+                for row in db.connection.execute(_MATERIALIZATIONS_SQL, (model_id,))
+            ]
+            tests = [
+                (str(row["file_path"]), str(row["test_name"]))
+                for row in db.connection.execute(_TESTS_SQL, (model_id,))
+            ]
+            sections.append(_named_section("Macro Refs", macros))
+            sections.append(_named_section("Audit Refs", audits))
+            sections.append(_named_section("Signal Refs", signals))
+            sections.append(_named_section("Materialization Refs", materializations))
+            sections.append(_named_section("Test Refs", tests))
+            lines: list[str] = []
+            for section in sections:
+                if section and lines:
+                    lines.append("")
+                lines.extend(section)
+            result = "\n".join(lines) + "\n"
     return result

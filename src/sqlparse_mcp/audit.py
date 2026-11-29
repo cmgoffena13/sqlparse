@@ -21,11 +21,9 @@ ORDER BY models.qualified_name
 """
 
 
-def get_audit(
-    db: ProjectDB, file_path: str, audit_name: str, include_model_refs: bool = False
-) -> str:
+def get_audit(db: ProjectDB, file_path: str, audit: str, include_model_refs: bool = False) -> str:
     path_key = file_path.strip()
-    name = audit_name.strip()
+    name = audit.strip()
     result = "No file path given; pass an audit file path."
     if path_key and not name:
         result = "No audit name given; pass an audit name."

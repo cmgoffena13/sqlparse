@@ -1,10 +1,20 @@
 import sqlite3
+from pathlib import Path
 
 from src.db import ProjectDB
 from src.parse.column_lineage import FINAL_QUERY
 from src.parse.sqlmesh_utils import normalized_column_name, normalized_model_name
 
 _MODEL_BY_QN_SQL = "SELECT qualified_name FROM models WHERE qualified_name = ?"
+
+_MODEL_QNS_BY_FILE_SQL = """
+SELECT models.qualified_name
+FROM models
+INNER JOIN files
+    ON files.id = models.file_id
+WHERE files.path = ?
+ORDER BY models.qualified_name
+"""
 
 _DEFAULT_CATALOG_SQL = """
 SELECT project_gateways.catalog_name
@@ -42,9 +52,39 @@ _NOT_FOUND = (
     "(schema.table uses the gateway default catalog)."
 )
 
+_AMBIGUOUS_PATH = "File contains more than one model; pass a model name."
+
+_EMPTY_MODEL = "No model given; pass a model name or file path."
+
+_FILE_SUFFIXES = frozenset({".sql", ".py", ".yaml", ".yml"})
+
 
 def model_not_found_message() -> str:
     return _NOT_FOUND
+
+
+def ambiguous_model_path_message() -> str:
+    return _AMBIGUOUS_PATH
+
+
+def empty_model_message() -> str:
+    return _EMPTY_MODEL
+
+
+def is_model_file_path(value: str) -> bool:
+    key = value.strip().replace("\\", "/")
+    path = Path(key)
+    return path.is_absolute() or "/" in key or path.suffix.lower() in _FILE_SUFFIXES
+
+
+def normalize_file_path(path: str, root: Path) -> str:
+    value = Path(path.strip())
+    normalized = value.as_posix()
+    if value.is_absolute():
+        normalized = value.resolve().relative_to(root.resolve()).as_posix()
+    elif normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
 
 
 def default_catalog(db: ProjectDB) -> str | None:
@@ -71,6 +111,22 @@ def resolve_model_qualified_name_on(connection: sqlite3.Connection, name: str) -
 
 def resolve_model_qualified_name(db: ProjectDB, name: str) -> str | None:
     return resolve_model_qualified_name_on(db.connection, name)
+
+
+def resolve_models_for_input(db: ProjectDB, model: str) -> list[str]:
+    key = model.strip()
+    names: list[str] = []
+    if key and is_model_file_path(key):
+        path = normalize_file_path(key, db.root)
+        names = [
+            str(row["qualified_name"])
+            for row in db.connection.execute(_MODEL_QNS_BY_FILE_SQL, (path,))
+        ]
+    elif key:
+        resolved = resolve_model_qualified_name(db, key)
+        if resolved is not None:
+            names = [resolved]
+    return names
 
 
 def resolve_column_ids(

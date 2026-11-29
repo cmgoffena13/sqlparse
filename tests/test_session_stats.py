@@ -306,11 +306,11 @@ def test_client_records_only_the_token_saving_tools(
 
     async def run() -> None:
         async with mcp_client:
-            model = _text(await mcp_client.call_tool("get_model", {"target": "sushi.customers"}))
+            model = _text(await mcp_client.call_tool("get_model", {"model": "sushi.customers"}))
             query = _text(
                 await mcp_client.call_tool(
                     "get_query",
-                    {"target": "sushi.customers", "query_name": "$"},
+                    {"model": "sushi.customers", "query": "$"},
                 )
             )
             span = _text(
@@ -322,13 +322,13 @@ def test_client_records_only_the_token_saving_tools(
             test = _text(
                 await mcp_client.call_tool(
                     "get_test",
-                    {"file_path": "tests/test_orders.yaml", "test_name": "test_orders_exist"},
+                    {"file_path": "tests/test_orders.yaml", "test": "test_orders_exist"},
                 )
             )
             macro = _text(
                 await mcp_client.call_tool(
                     "get_macro",
-                    {"file_path": "macros/cents_to_dollars.sql", "macro_name": "cents_to_dollars"},
+                    {"file_path": "macros/cents_to_dollars.sql", "macro": "cents_to_dollars"},
                 )
             )
             audit = _text(
@@ -336,14 +336,14 @@ def test_client_records_only_the_token_saving_tools(
                     "get_audit",
                     {
                         "file_path": "audits/not_null_customer_id.sql",
-                        "audit_name": "not_null_customer_id",
+                        "audit": "not_null_customer_id",
                     },
                 )
             )
             await mcp_client.call_tool("search", {"query": "customers", "limit": 5})
             await mcp_client.call_tool(
                 "get_model_relations",
-                {"model_name": "sushi.customers", "relation": "dependents"},
+                {"model": "sushi.customers", "relation": "dependents"},
             )
             customers_rows = _wait_path(FIXTURE_PROJECT, "models/customers.sql", 2)
             orders_rows = _wait_path(FIXTURE_PROJECT, "models/orders.sql", 1)

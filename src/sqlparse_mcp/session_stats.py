@@ -13,15 +13,15 @@ from src.sqlparse_mcp.model_utils import resolve_model_qualified_name_on
 from src.utils import db_path_for_index_root
 
 _ARGUMENT_KEYS = {
-    "get_model": ("target", ("target",)),
-    "get_query": ("target", ("target", "query_name")),
-    "get_query_schema": ("target", ("target", "query_name")),
+    "get_model": ("model", ("model",)),
+    "get_query": ("model", ("model", "query")),
+    "get_query_schema": ("model", ("model", "query")),
     "get_span_at_lines": ("file_path", ()),
-    "get_test": ("file_path", ("test_name",)),
-    "get_macro": ("file_path", ("macro_name",)),
-    "get_audit": ("file_path", ("audit_name",)),
-    "get_signal": ("file_path", ("signal_name",)),
-    "get_materialization": ("file_path", ("materialization_name",)),
+    "get_test": ("file_path", ("test",)),
+    "get_macro": ("file_path", ("macro",)),
+    "get_audit": ("file_path", ("audit",)),
+    "get_signal": ("file_path", ("signal",)),
+    "get_materialization": ("file_path", ("materialization",)),
 }
 _TRACKED_TOOLS = frozenset(_ARGUMENT_KEYS)
 

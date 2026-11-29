@@ -158,7 +158,7 @@ def test_query_missing_model_and_query() -> None:
         db.close()
     assert missing_model == model_not_found_message()
     assert missing_query == "No query found."
-    assert empty == "No target given; pass a model name or file path."
+    assert empty == "No model given; pass a model name or file path."
 
 
 def test_query_header_follows_the_input_kind() -> None:

@@ -60,14 +60,14 @@ async def _print_tools() -> None:
         )
         _print_section(
             "MODEL",
-            _body(await client.call_tool("get_model", {"target": "sushi.customers"})),
+            _body(await client.call_tool("get_model", {"model": "sushi.customers"})),
         )
         _print_section(
             "SQL QUERY",
             _body(
                 await client.call_tool(
                     "get_query",
-                    {"target": "sushi.customers", "render": True},
+                    {"model": "sushi.customers", "render": True},
                 )
             ),
         )
@@ -76,7 +76,7 @@ async def _print_tools() -> None:
             _body(
                 await client.call_tool(
                     "get_query_schema",
-                    {"target": "sushi.customers"},
+                    {"model": "sushi.customers"},
                 )
             ),
         )
@@ -85,7 +85,7 @@ async def _print_tools() -> None:
             _body(
                 await client.call_tool(
                     "get_query",
-                    {"target": "sushi.customers", "query_name": "$CONFIG"},
+                    {"model": "sushi.customers", "query": "$CONFIG"},
                 )
             ),
         )
@@ -94,7 +94,7 @@ async def _print_tools() -> None:
             _body(
                 await client.call_tool(
                     "get_query",
-                    {"target": "raw.customers", "query_name": "$"},
+                    {"model": "raw.customers", "query": "$"},
                 )
             ),
         )
@@ -103,7 +103,7 @@ async def _print_tools() -> None:
             _body(
                 await client.call_tool(
                     "get_query",
-                    {"target": "raw.customers", "query_name": "$CONFIG"},
+                    {"model": "raw.customers", "query": "$CONFIG"},
                 )
             ),
         )
@@ -121,7 +121,7 @@ async def _print_tools() -> None:
             _body(
                 await client.call_tool(
                     "get_test",
-                    {"file_path": "tests/test_orders.yaml", "test_name": "test_orders_exist"},
+                    {"file_path": "tests/test_orders.yaml", "test": "test_orders_exist"},
                 )
             ),
         )
@@ -132,7 +132,7 @@ async def _print_tools() -> None:
                     "get_macro",
                     {
                         "file_path": "macros/cents_to_dollars.sql",
-                        "macro_name": "cents_to_dollars",
+                        "macro": "cents_to_dollars",
                         "include_query_refs": True,
                     },
                 )
@@ -145,7 +145,7 @@ async def _print_tools() -> None:
                     "get_audit",
                     {
                         "file_path": "audits/not_null_customer_id.sql",
-                        "audit_name": "not_null_customer_id",
+                        "audit": "not_null_customer_id",
                         "include_model_refs": True,
                     },
                 )
@@ -156,7 +156,7 @@ async def _print_tools() -> None:
             _body(
                 await client.call_tool(
                     "get_model_relations",
-                    {"model_name": "sushi.customer_orders", "relation": "dependencies"},
+                    {"model": "sushi.customer_orders", "relation": "dependencies"},
                 )
             ),
         )
@@ -166,7 +166,7 @@ async def _print_tools() -> None:
                 await client.call_tool(
                     "get_model_relations",
                     {
-                        "model_name": "sushi.customers",
+                        "model": "sushi.customers",
                         "relation": "dependents",
                         "include_tests": True,
                     },
@@ -179,9 +179,9 @@ async def _print_tools() -> None:
                 await client.call_tool(
                     "get_column_relations",
                     {
-                        "model_name": "sushi.customer_status",
-                        "query_name": "$",
-                        "column_name": "$filtered.customer_id",
+                        "model": "sushi.customer_status",
+                        "query": "$",
+                        "column": "$filtered.customer_id",
                         "relation": "dependencies",
                     },
                 )
@@ -193,8 +193,8 @@ async def _print_tools() -> None:
                 await client.call_tool(
                     "get_column_relations",
                     {
-                        "model_name": "sushi.customers",
-                        "column_name": "$cte.customer_id",
+                        "model": "sushi.customers",
+                        "column": "$cte.customer_id",
                         "relation": "dependents",
                         "include_tests": True,
                     },

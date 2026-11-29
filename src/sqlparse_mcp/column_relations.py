@@ -15,10 +15,12 @@ from src.sqlparse_mcp.format_utils import (
 )
 from src.sqlparse_mcp.model_relations import _load_graph
 from src.sqlparse_mcp.model_utils import (
+    ambiguous_model_path_message,
     default_catalog,
+    empty_model_message,
     model_not_found_message,
     resolve_column_ids,
-    resolve_model_qualified_name,
+    resolve_models_for_input,
 )
 
 _PAGE_SIZE = 100
@@ -481,23 +483,26 @@ def _format_dependency_tree(db: ProjectDB, column_ids: list[int], page: int) -> 
 
 def get_column_relations(
     db: ProjectDB,
-    model_name: str,
-    query_name: str | None,
-    column_name: str,
+    model: str,
+    query: str | None,
+    column: str,
     relation: Literal["dependents", "dependencies"],
     include_tests: bool = False,
     page: int = 1,
 ) -> str:
-    model_key = model_name.strip()
-    column_key = column_name.strip()
-    result = "No model name given; pass a non-empty model name."
+    model_key = model.strip()
+    column_key = column.strip()
+    names = resolve_models_for_input(db, model_key) if model_key else []
+    result = empty_model_message()
     if model_key and not column_key:
         result = "No column name given; pass a non-empty column name."
     if model_key and column_key:
-        model_resolved = resolve_model_qualified_name(db, model_key)
         result = model_not_found_message()
-        if model_resolved is not None:
-            resolved = _resolve_query_name(model_resolved, query_name)
+        if len(names) > 1:
+            result = ambiguous_model_path_message()
+        elif len(names) == 1:
+            model_resolved = names[0]
+            resolved = _resolve_query_name(model_resolved, query)
             relative = _relative_query(model_resolved, resolved)
             column_ids = resolve_column_ids(db, model_resolved, relative, column_key)
             if not column_ids:

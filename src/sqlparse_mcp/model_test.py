@@ -13,9 +13,9 @@ WHERE files.path = ?
 """
 
 
-def get_test(db: ProjectDB, file_path: str, test_name: str) -> str:
+def get_test(db: ProjectDB, file_path: str, test: str) -> str:
     path_key = file_path.strip()
-    name = test_name.strip()
+    name = test.strip()
     result = "No file path given; pass a test file path."
     if path_key and not name:
         result = "No test name given; pass a test name."

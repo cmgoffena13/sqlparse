@@ -76,7 +76,7 @@ def test_client_lists_tools_and_reads_the_project(
             relations_out = _text(
                 await mcp_client.call_tool(
                     "get_model_relations",
-                    {"model_name": "sushi.customers", "relation": "dependents"},
+                    {"model": "sushi.customers", "relation": "dependents"},
                 )
             )
             assert relations_out.startswith("sushi.customer_orders\n")
@@ -86,8 +86,8 @@ def test_client_lists_tools_and_reads_the_project(
                 await mcp_client.call_tool(
                     "get_column_relations",
                     {
-                        "model_name": "sushi.customers",
-                        "column_name": "$cte.customer_id",
+                        "model": "sushi.customers",
+                        "column": "$cte.customer_id",
                         "relation": "dependencies",
                     },
                 )

@@ -114,7 +114,7 @@ def search(
 ) -> str:
     """
     FTS model, query, and column names. Results are ordered #1, #2, #3... by relevance.
-    Full result format is: data_model/query_name/column_name.
+    Full result format is: data_model/query/column.
 
     Narrow with one distinctive word; Widen with extra space-separated words (OR).
 
@@ -155,7 +155,7 @@ def get_directory_tree(ctx: Context, directory_path: str | None = None) -> str:
 
 
 @mcp.tool()
-def get_model(ctx: Context, target: str) -> str:
+def get_model(ctx: Context, model: str) -> str:
     """
     Return a model's SQL tree and relevant references.
 
@@ -171,21 +171,19 @@ def get_model(ctx: Context, target: str) -> str:
      - Order By Columns = O
      - Models Read = M
     """
-    return _processor(ctx).run_query(lambda db: run_get_model(db, target))
+    return _processor(ctx).run_query(lambda db: run_get_model(db, model))
 
 
 @mcp.tool()
-def get_query(
-    ctx: Context, target: str, query_name: str | None = None, render: bool = False
-) -> str:
+def get_query(ctx: Context, model: str, query: str | None = None, render: bool = False) -> str:
     """Return a query's definition. Enable ``render`` to render the SQL and the query's macros."""
-    return _processor(ctx).run_query(lambda db: run_get_query(db, target, query_name, render))
+    return _processor(ctx).run_query(lambda db: run_get_query(db, model, query, render))
 
 
 @mcp.tool()
-def get_query_schema(ctx: Context, target: str, query_name: str | None = None) -> str:
+def get_query_schema(ctx: Context, model: str, query: str | None = None) -> str:
     """Return a query's output schema. Columns, data types, and constraints."""
-    return _processor(ctx).run_query(lambda db: run_get_query_schema(db, target, query_name))
+    return _processor(ctx).run_query(lambda db: run_get_query_schema(db, model, query))
 
 
 @mcp.tool()
@@ -209,84 +207,78 @@ def get_span_at_lines(
 
 
 @mcp.tool()
-def get_test(ctx: Context, file_path: str, test_name: str) -> str:
+def get_test(ctx: Context, file_path: str, test: str) -> str:
     """Return a test definition."""
-    return _processor(ctx).run_query(lambda db: run_get_test(db, file_path, test_name))
+    return _processor(ctx).run_query(lambda db: run_get_test(db, file_path, test))
 
 
 @mcp.tool()
-def get_macro(
-    ctx: Context, file_path: str, macro_name: str, include_query_refs: bool = False
-) -> str:
+def get_macro(ctx: Context, file_path: str, macro: str, include_query_refs: bool = False) -> str:
     """Return a macro's definition."""
     return _processor(ctx).run_query(
-        lambda db: run_get_macro(db, file_path, macro_name, include_query_refs)
+        lambda db: run_get_macro(db, file_path, macro, include_query_refs)
     )
 
 
 @mcp.tool()
-def get_audit(
-    ctx: Context, file_path: str, audit_name: str, include_model_refs: bool = False
-) -> str:
+def get_audit(ctx: Context, file_path: str, audit: str, include_model_refs: bool = False) -> str:
     """Return an audit's definition."""
     return _processor(ctx).run_query(
-        lambda db: run_get_audit(db, file_path, audit_name, include_model_refs)
+        lambda db: run_get_audit(db, file_path, audit, include_model_refs)
     )
 
 
 @mcp.tool()
-def get_signal(
-    ctx: Context, file_path: str, signal_name: str, include_model_refs: bool = False
-) -> str:
+def get_signal(ctx: Context, file_path: str, signal: str, include_model_refs: bool = False) -> str:
     """Return a signal's definition."""
     return _processor(ctx).run_query(
-        lambda db: run_get_signal(db, file_path, signal_name, include_model_refs)
+        lambda db: run_get_signal(db, file_path, signal, include_model_refs)
     )
 
 
 @mcp.tool()
 def get_materialization(
-    ctx: Context, file_path: str, materialization_name: str, include_model_refs: bool = False
+    ctx: Context, file_path: str, materialization: str, include_model_refs: bool = False
 ) -> str:
     """Return a materialization's definition."""
     return _processor(ctx).run_query(
-        lambda db: run_get_materialization(db, file_path, materialization_name, include_model_refs)
+        lambda db: run_get_materialization(db, file_path, materialization, include_model_refs)
     )
 
 
 @mcp.tool()
 def get_model_relations(
     ctx: Context,
-    model_name: str,
+    model: str,
     relation: Literal["dependents", "dependencies"] = "dependents",
     include_tests: bool = False,
     page: int = 1,
 ) -> str:
     """
-    Return model relations for ``model_name``. Ex. ``catalog.schema.table``
+    Return model relations for ``model``.
 
     Excludes test files from dependents by default; set ``include_tests`` to include them.
     """
     return _processor(ctx).run_query(
-        lambda db: run_get_model_relations(db, model_name, relation, include_tests, page)
+        lambda db: run_get_model_relations(db, model, relation, include_tests, page)
     )
 
 
 @mcp.tool()
 def get_column_relations(
     ctx: Context,
-    model_name: str,
-    column_name: str,
-    query_name: str | None = None,
+    model: str,
+    column: str,
+    query: str | None = None,
     relation: Literal["dependents", "dependencies"] = "dependents",
     include_tests: bool = False,
     page: int = 1,
 ) -> str:
     """
-    Return column relations for ``model_name/query_name/column_name``.
+    Return column relations for ``model/query/column``.
 
-    ``query_name`` defaults to ``$`` if not provided.
-    ``column_name`` should include the source query name or catalog.schema.table name.
+    ``query`` defaults to ``$`` if not provided.
+    ``column`` should include the source query name or catalog.schema.table name.
     Ex. ``$cte_name.customer_id`` or ``catalog.schema.table.column_name``
 
     Excludes test files from dependents by default; set ``include_tests`` to include them.
@@ -306,9 +298,9 @@ def get_column_relations(
     return _processor(ctx).run_query(
         lambda db: run_get_column_relations(
             db,
-            model_name,
-            query_name,
-            column_name,
+            model,
+            query,
+            column,
             relation,
             include_tests=include_tests,
             page=page,

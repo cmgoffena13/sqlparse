@@ -9,8 +9,12 @@ from src.sqlparse_mcp.column_relations import _resolve_query_name
 from src.sqlparse_mcp.format_utils import bullet, omit_default_catalog
 from src.sqlparse_mcp.model import _normalize_file_path
 from src.sqlparse_mcp.model_utils import (
+    ambiguous_model_path_message,
     default_catalog,
+    empty_model_message,
+    is_model_file_path,
     model_not_found_message,
+    normalize_file_path,
     resolve_model_qualified_name,
 )
 
@@ -328,27 +332,32 @@ def _format_query(
     return "\n".join(rendered) + "\n"
 
 
-def get_query(db: ProjectDB, target: str, query_name: str | None, render: bool = False) -> str:
-    key = target.strip()
-    result = "No target given; pass a model name or file path."
+def get_query(db: ProjectDB, model: str, query: str | None, render: bool = False) -> str:
+    key = model.strip()
+    result = empty_model_message()
     if key:
-        resolved = resolve_model_qualified_name(db, key)
-        rows = list(db.connection.execute(_MODEL_SQL, (resolved,))) if resolved is not None else []
-        from_file = not rows
-        if from_file:
-            file_path = _normalize_file_path(key, db.root)
-            rows = list(db.connection.execute(_MODEL_BY_FILE_SQL, (file_path,)))
+        from_file = is_model_file_path(key)
+        rows = (
+            list(db.connection.execute(_MODEL_BY_FILE_SQL, (normalize_file_path(key, db.root),)))
+            if from_file
+            else []
+        )
+        if not from_file:
+            resolved = resolve_model_qualified_name(db, key)
+            rows = (
+                list(db.connection.execute(_MODEL_SQL, (resolved,))) if resolved is not None else []
+            )
         if not rows:
             result = model_not_found_message()
         elif len(rows) > 1:
-            result = "File contains more than one model; pass a model name."
+            result = ambiguous_model_path_message()
         else:
             model_row = rows[0]
             model_name = str(model_row["qualified_name"])
             path = str(model_row["file_path"])
             shown = omit_default_catalog(model_name, default_catalog(db))
             header = f"Model: {shown}" if from_file else f"File: {path}"
-            asked = "" if query_name is None else query_name.strip()
+            asked = "" if query is None else query.strip()
             result = _EXTERNAL_QUERY
             if asked == _CONFIG_QUERY and str(model_row["kind"]) == "EXTERNAL":
                 result = _EXTERNAL_QUERY
@@ -365,7 +374,7 @@ def get_query(db: ProjectDB, target: str, query_name: str | None, render: bool =
             elif str(model_row["kind"]) == "EXTERNAL":
                 result = _format_query(header, [], 1, 1, [], _EXTERNAL_QUERY)
             else:
-                relative = _relative_query(model_name, query_name)
+                relative = _relative_query(model_name, query)
                 query_row = db.connection.execute(_QUERY_SQL, (model_name, relative)).fetchone()
                 if query_row is None:
                     result = "No query found."
@@ -393,26 +402,32 @@ def get_query(db: ProjectDB, target: str, query_name: str | None, render: bool =
     return result
 
 
-def get_query_schema(db: ProjectDB, target: str, query_name: str | None) -> str:
-    key = target.strip()
-    result = "No target given; pass a model name or file path."
+def get_query_schema(db: ProjectDB, model: str, query: str | None) -> str:
+    key = model.strip()
+    result = empty_model_message()
     if key:
-        resolved = resolve_model_qualified_name(db, key)
-        rows = list(db.connection.execute(_MODEL_SQL, (resolved,))) if resolved is not None else []
-        if not rows:
-            file_path = _normalize_file_path(key, db.root)
-            rows = list(db.connection.execute(_MODEL_BY_FILE_SQL, (file_path,)))
+        from_file = is_model_file_path(key)
+        rows = (
+            list(db.connection.execute(_MODEL_BY_FILE_SQL, (normalize_file_path(key, db.root),)))
+            if from_file
+            else []
+        )
+        if not from_file:
+            resolved = resolve_model_qualified_name(db, key)
+            rows = (
+                list(db.connection.execute(_MODEL_SQL, (resolved,))) if resolved is not None else []
+            )
         if not rows:
             result = model_not_found_message()
         elif len(rows) > 1:
-            result = "File contains more than one model; pass a model name."
+            result = ambiguous_model_path_message()
         else:
             model_row = rows[0]
             model_name = str(model_row["qualified_name"])
-            asked = "" if query_name is None else query_name.strip()
+            asked = "" if query is None else query.strip()
             result = "No columns found.\n"
             if asked != _CONFIG_QUERY:
-                relative = _relative_query(model_name, query_name)
+                relative = _relative_query(model_name, query)
                 columns: list[tuple[str, str, int | None, int | None]] = []
                 if str(model_row["kind"]) == "EXTERNAL":
                     if relative == FINAL_QUERY:

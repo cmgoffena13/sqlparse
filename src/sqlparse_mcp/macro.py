@@ -25,11 +25,9 @@ ORDER BY models.qualified_name, queries.name
 """
 
 
-def get_macro(
-    db: ProjectDB, file_path: str, macro_name: str, include_query_refs: bool = False
-) -> str:
+def get_macro(db: ProjectDB, file_path: str, macro: str, include_query_refs: bool = False) -> str:
     path_key = file_path.strip()
-    name = macro_name.strip()
+    name = macro.strip()
     result = "No file path given; pass a macro file path."
     if path_key and not name:
         result = "No macro name given; pass a macro name."

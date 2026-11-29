@@ -21,11 +21,9 @@ ORDER BY models.qualified_name
 """
 
 
-def get_signal(
-    db: ProjectDB, file_path: str, signal_name: str, include_model_refs: bool = False
-) -> str:
+def get_signal(db: ProjectDB, file_path: str, signal: str, include_model_refs: bool = False) -> str:
     path_key = file_path.strip()
-    name = signal_name.strip()
+    name = signal.strip()
     result = "No file path given; pass a signal file path."
     if path_key and not name:
         result = "No signal name given; pass a signal name."

@@ -35,7 +35,7 @@ test:
 	uv run -- pytest -v -n auto
 
 test-cov:
-	uv run -- pytest --cov=src --cov-report=term-missing
+	uv run -- pytest -v -n auto --cov=src --cov-report=term-missing
 
 compile:
 	rm -rf dist

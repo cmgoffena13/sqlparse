@@ -8,9 +8,11 @@ from src.sqlparse_mcp.format_utils import (
     with_page_footer,
 )
 from src.sqlparse_mcp.model_utils import (
+    ambiguous_model_path_message,
     default_catalog,
+    empty_model_message,
     model_not_found_message,
-    resolve_model_qualified_name,
+    resolve_models_for_input,
 )
 
 _PAGE_SIZE = 100
@@ -161,17 +163,20 @@ def _model_tests(db: ProjectDB) -> dict[str, dict[str, list[str]]]:
 
 def get_model_relations(
     db: ProjectDB,
-    model_name: str,
+    model: str,
     relation: Literal["dependents", "dependencies"],
     include_tests: bool = False,
     page: int = 1,
 ) -> str:
-    key = model_name.strip()
-    result = "No model name given; pass a non-empty model name."
+    key = model.strip()
+    names = resolve_models_for_input(db, key) if key else []
+    result = empty_model_message()
     if key:
-        resolved = resolve_model_qualified_name(db, key)
         result = model_not_found_message()
-        if resolved is not None:
+        if len(names) > 1:
+            result = ambiguous_model_path_message()
+        elif len(names) == 1:
+            resolved = names[0]
             dependencies, dependents = _load_graph(db)
             children = dependents if relation == "dependents" else dependencies
             siblings = [child for child in children.get(resolved, ()) if child != resolved]
