@@ -15,6 +15,7 @@ from sqlmesh.utils.jinja import JinjaMacroRegistry
 
 from src.db import ProjectDB
 from src.parse.model_utils import model_qualified_name
+from src.processor_utils import file_path_is_config
 
 
 def _config_roots(context: Context) -> list[Path]:
@@ -33,11 +34,13 @@ def _config_root_for(absolute: Path, config_roots: list[Path]) -> Path | None:
 
 def _path_kind(absolute: Path, config_roots: list[Path]) -> str:
     config_root = _config_root_for(absolute, config_roots)
-    kind = "full"
+    kind = "none"
     if config_root is not None:
         relative = absolute.relative_to(config_root).as_posix()
         top = relative.split("/", 1)[0]
-        if top == sqlmesh_constants.TESTS and relative.endswith((".yaml", ".yml")):
+        if file_path_is_config(relative):
+            kind = "full"
+        elif top == sqlmesh_constants.TESTS and relative.endswith((".yaml", ".yml")):
             kind = "test"
         elif top == sqlmesh_constants.MODELS and relative.endswith((".sql", ".py")):
             kind = "model"
@@ -68,13 +71,13 @@ def _classify_paths(
     model_paths: list[str] = []
     macro_paths: list[str] = []
     seed_paths: list[str] = []
-    reload_audits = False
-    reload_signals = False
-    reload_externals = False
+    update_audits = False
+    update_signals = False
+    update_externals = False
     workspace = root.resolve()
     for relative_path in changed_paths | deleted_paths:
         kind = _path_kind((workspace / relative_path).resolve(), config_roots)
-        if kind == "test":
+        if kind in ("test", "none"):
             continue
         if kind == "full":
             mode = "full"
@@ -87,23 +90,23 @@ def _classify_paths(
         elif kind == "seed":
             seed_paths.append(relative_path)
         elif kind == "audit":
-            reload_audits = True
+            update_audits = True
         elif kind == "signal":
-            reload_signals = True
+            update_signals = True
         elif kind == "external":
-            reload_externals = True
+            update_externals = True
     return (
         mode,
         model_paths,
         macro_paths,
         seed_paths,
-        reload_audits,
-        reload_signals,
-        reload_externals,
+        update_audits,
+        update_signals,
+        update_externals,
     )
 
 
-def reload_context(
+def update_context(
     context: Context,
     root: Path,
     changed_paths: set[str],
@@ -116,22 +119,22 @@ def reload_context(
         model_paths,
         macro_paths,
         seed_paths,
-        reload_audits,
-        reload_signals,
-        reload_externals,
+        update_audits,
+        update_signals,
+        update_externals,
     ) = _classify_paths(
         changed_paths,
         deleted_paths,
         root=root,
         config_roots=roots,
     )
-    reloaded = False
+    updated = False
     if mode == "full":
         context.load(update_schemas=True)
-        reloaded = True
+        updated = True
     elif mode == "incremental":
         if macro_paths:
-            _reload_macros(context)
+            _update_macros(context)
             for path in db.model_paths_for_macro_files(macro_paths):
                 if path not in model_paths:
                     model_paths.append(path)
@@ -139,24 +142,24 @@ def reload_context(
             for path in db.model_paths_for_seed_files(seed_paths):
                 if path not in model_paths:
                     model_paths.append(path)
-        if reload_externals:
-            changed = _reload_externals(context, db)
+        if update_externals:
+            changed = _update_externals(context, db)
             for path in db.model_paths_for_model_dependents(changed):
                 if path not in model_paths:
                     model_paths.append(path)
             if not model_paths:
                 _rebuild_dag_and_schemas(context, [])
         if model_paths:
-            incremental_model_reload(context, root, model_paths)
-        if reload_audits:
-            _reload_audits(context)
-        if reload_signals:
-            _reload_signals(context)
-        reloaded = True
-    return reloaded
+            incremental_model_update(context, root, model_paths)
+        if update_audits:
+            _update_audits(context)
+        if update_signals:
+            _update_signals(context)
+        updated = True
+    return updated
 
 
-def incremental_model_reload(context: Context, root: Path, relative_paths: list[str]) -> None:
+def incremental_model_update(context: Context, root: Path, relative_paths: list[str]) -> None:
     existing, deleted = _split_existing_deleted(root, relative_paths)
     refreshed: list[Model] = []
     by_loader = _group_by_loader(context, existing)
@@ -164,13 +167,13 @@ def incremental_model_reload(context: Context, root: Path, relative_paths: list[
         sql_loader = cast(SqlMeshLoader, loader)
         with sys_path(sql_loader.config_path):
             signals = sql_loader._load_signals()
-        refreshed.extend(_reload_model_paths(context, sql_loader, paths, signals))
+        refreshed.extend(_update_model_paths(context, sql_loader, paths, signals))
     if deleted:
         _drop_models_for_paths(context, deleted)
     _rebuild_dag_and_schemas(context, refreshed)
 
 
-def _reload_macros(context: Context) -> None:
+def _update_macros(context: Context) -> None:
     context._macros.clear()
     context._jinja_macros = JinjaMacroRegistry()
     for loader in context._loaders:
@@ -181,7 +184,7 @@ def _reload_macros(context: Context) -> None:
             context._jinja_macros = context._jinja_macros.merge(jinja_macros)
 
 
-def _reload_audits(context: Context) -> None:
+def _update_audits(context: Context) -> None:
     context._audits.clear()
     context._standalone_audits.clear()
     for loader in context._loaders:
@@ -195,14 +198,14 @@ def _reload_audits(context: Context) -> None:
                     context._standalone_audits[name] = audit
 
 
-def _reload_signals(context: Context) -> None:
+def _update_signals(context: Context) -> None:
     for loader in context._loaders:
         if isinstance(loader, SqlMeshLoader):
             with sys_path(loader.config_path):
                 loader._load_signals()
 
 
-def _reload_externals(context: Context, db: ProjectDB) -> list[str]:
+def _update_externals(context: Context, db: ProjectDB) -> list[str]:
     prior = {
         str(row["qualified_name"]): str(row["data_hash"])
         for row in db.fetch("SELECT qualified_name, data_hash FROM models WHERE kind = 'EXTERNAL'")
@@ -287,7 +290,7 @@ def _loader_native_paths(loader: SqlMeshLoader, paths: list[Path]) -> set[Path]:
     return native
 
 
-def _reload_model_paths(
+def _update_model_paths(
     context: Context,
     loader: SqlMeshLoader,
     paths: list[Path],

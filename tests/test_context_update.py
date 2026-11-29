@@ -14,7 +14,7 @@ from sqlmesh.utils.dag import DAG
 from sqlmesh.utils.jinja import JinjaMacroRegistry
 
 from src.db import ProjectDB
-from src.parse.context_reload import _classify_paths, incremental_model_reload, reload_context
+from src.parse.context_update import _classify_paths, incremental_model_update, update_context
 from src.parse.parse_utils import project_cwd
 from src.parse.sqlmesh_utils import install_parse_only_engine_support
 from src.processor import ProjectProcessor
@@ -92,25 +92,43 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert non_csv_mode == "incremental"
     assert non_csv_seed_paths == ["seeds/values.txt"]
-    external_mode, _, _, _, _, _, reload_externals = _classify_paths(
+    external_mode, _, _, _, _, _, update_externals = _classify_paths(
         {"external_models.yaml"},
         set(),
         root=root,
         config_roots=roots,
     )
     assert external_mode == "incremental"
-    assert reload_externals is True
-    nested_external_mode, _, _, _, _, _, nested_reload_externals = _classify_paths(
+    assert update_externals is True
+    nested_external_mode, _, _, _, _, _, nested_update_externals = _classify_paths(
         {"external_models/foo.yaml"},
         set(),
         root=root,
         config_roots=roots,
     )
     assert nested_external_mode == "incremental"
-    assert nested_reload_externals is True
+    assert nested_update_externals is True
     assert (
         _classify_paths(
             {"docs/models/notes.sql"},
+            set(),
+            root=root,
+            config_roots=roots,
+        )[0]
+        == "none"
+    )
+    assert (
+        _classify_paths(
+            {"config.yaml"},
+            set(),
+            root=root,
+            config_roots=roots,
+        )[0]
+        == "full"
+    )
+    assert (
+        _classify_paths(
+            {"nested/config.py"},
             set(),
             root=root,
             config_roots=roots,
@@ -128,7 +146,7 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
 
 
-def test_reload_context_model_sql_skips_full_load(
+def test_update_context_model_sql_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -163,14 +181,14 @@ def test_reload_context_model_sql_skips_full_load(
     db = ProjectDB(root)
     try:
         with project_cwd(root):
-            assert reload_context(context, root, {"models/customers.sql"}, set(), db) is True
+            assert update_context(context, root, {"models/customers.sql"}, set(), db) is True
         assert load_calls["count"] == 0
         assert len(context.models) >= 1
     finally:
         db.close()
 
 
-def test_reload_context_python_model_skips_full_load(
+def test_update_context_python_model_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -205,14 +223,14 @@ def test_reload_context_python_model_skips_full_load(
     db = ProjectDB(root)
     try:
         with project_cwd(root):
-            assert reload_context(context, root, {"models/waiters.py"}, set(), db) is True
+            assert update_context(context, root, {"models/waiters.py"}, set(), db) is True
         assert load_calls["count"] == 0
         assert any("waiters" in name for name in context.models)
     finally:
         db.close()
 
 
-def test_reload_context_audit_skips_full_load(
+def test_update_context_audit_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -258,7 +276,7 @@ def test_reload_context_audit_skips_full_load(
     try:
         with project_cwd(root):
             assert (
-                reload_context(context, root, {"audits/not_null_customer_id.sql"}, set(), db)
+                update_context(context, root, {"audits/not_null_customer_id.sql"}, set(), db)
                 is True
             )
         assert load_calls["count"] == 0
@@ -268,7 +286,7 @@ def test_reload_context_audit_skips_full_load(
         db.close()
 
 
-def test_reload_context_external_models_skips_full_load(
+def test_update_context_external_models_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -321,28 +339,28 @@ def test_reload_context_external_models_skips_full_load(
             return real_load_externals(self, audits, cache, gateway)
 
         monkeypatch.setattr(SqlMeshLoader, "_load_external_models", tracking_load_externals)
-        reloaded_paths: list[str] = []
-        real_incremental = incremental_model_reload
+        updated_paths: list[str] = []
+        real_incremental = incremental_model_update
 
         def tracking_incremental(
             context: Context, project_root: Path, relative_paths: list[str]
         ) -> None:
-            reloaded_paths.extend(relative_paths)
+            updated_paths.extend(relative_paths)
             real_incremental(context, project_root, relative_paths)
 
         monkeypatch.setattr(
-            "src.parse.context_reload.incremental_model_reload", tracking_incremental
+            "src.parse.context_update.incremental_model_update", tracking_incremental
         )
         with project_cwd(root):
-            assert reload_context(context, root, {"external_models.yaml"}, set(), db) is True
+            assert update_context(context, root, {"external_models.yaml"}, set(), db) is True
         assert load_calls["count"] == 0
         assert external_loads["count"] >= 1
-        assert "models/customers.sql" in reloaded_paths
+        assert "models/customers.sql" in updated_paths
     finally:
         db.close()
 
 
-def test_reload_context_seed_skips_full_load(
+def test_update_context_seed_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -380,27 +398,27 @@ def test_reload_context_seed_skips_full_load(
             )
 
         monkeypatch.setattr(Context, "load", tracking_load)
-        reloaded_paths: list[str] = []
-        real_incremental = incremental_model_reload
+        updated_paths: list[str] = []
+        real_incremental = incremental_model_update
 
         def tracking_incremental(
             context: Context, project_root: Path, relative_paths: list[str]
         ) -> None:
-            reloaded_paths.extend(relative_paths)
+            updated_paths.extend(relative_paths)
             real_incremental(context, project_root, relative_paths)
 
         monkeypatch.setattr(
-            "src.parse.context_reload.incremental_model_reload", tracking_incremental
+            "src.parse.context_update.incremental_model_update", tracking_incremental
         )
         with project_cwd(root):
-            assert reload_context(context, root, {"seeds/raw_seed.csv"}, set(), db) is True
+            assert update_context(context, root, {"seeds/raw_seed.csv"}, set(), db) is True
         assert load_calls["count"] == 0
-        assert reloaded_paths == ["models/raw_seed.sql"]
+        assert updated_paths == ["models/raw_seed.sql"]
     finally:
         db.close()
 
 
-def test_reload_context_signal_skips_full_load(
+def test_update_context_signal_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -445,14 +463,14 @@ def test_reload_context_signal_skips_full_load(
     db = ProjectDB(root)
     try:
         with project_cwd(root):
-            assert reload_context(context, root, {"signals/always_ready.py"}, set(), db) is True
+            assert update_context(context, root, {"signals/always_ready.py"}, set(), db) is True
         assert load_calls["count"] == 0
         assert signal_loads["count"] >= 1
     finally:
         db.close()
 
 
-def test_reload_context_macro_skips_full_load(
+def test_update_context_macro_skips_full_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -487,14 +505,14 @@ def test_reload_context_macro_skips_full_load(
     db = ProjectDB(root)
     try:
         with project_cwd(root):
-            assert reload_context(context, root, {"macros/identity.py"}, set(), db) is True
+            assert update_context(context, root, {"macros/identity.py"}, set(), db) is True
         assert load_calls["count"] == 0
         assert "identity" in context._macros
     finally:
         db.close()
 
 
-def test_reload_context_tests_only_skips_context(
+def test_update_context_tests_only_skips_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -528,14 +546,14 @@ def test_reload_context_tests_only_skips_context(
     db = ProjectDB(root)
     try:
         with project_cwd(root):
-            assert reload_context(context, root, {"tests/test_orders.yaml"}, set(), db) is False
+            assert update_context(context, root, {"tests/test_orders.yaml"}, set(), db) is False
         assert load_calls["count"] == 0
         assert set(context.models) == before
     finally:
         db.close()
 
 
-def test_reload_context_macro_and_model_rebuilds_schemas_once(
+def test_update_context_macro_and_model_rebuilds_schemas_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -556,7 +574,7 @@ def test_reload_context_macro_and_model_rebuilds_schemas_once(
             real_update(dag, models, cache_dir)
 
         monkeypatch.setattr(
-            "src.parse.context_reload.update_model_schemas",
+            "src.parse.context_update.update_model_schemas",
             tracking_update,
         )
         customers = root / "models" / "customers.sql"
@@ -570,7 +588,7 @@ def test_reload_context_macro_and_model_rebuilds_schemas_once(
         )
         with project_cwd(root):
             assert (
-                reload_context(
+                update_context(
                     context,
                     root,
                     {"models/customers.sql", "macros/cents_to_dollars.sql"},
@@ -585,7 +603,7 @@ def test_reload_context_macro_and_model_rebuilds_schemas_once(
         db.close()
 
 
-def test_reload_context_model_loads_signals_once_per_loader(
+def test_update_context_model_loads_signals_once_per_loader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -607,7 +625,7 @@ def test_reload_context_model_loads_signals_once_per_loader(
     db = ProjectDB(root)
     try:
         with project_cwd(root):
-            reload_context(context, root, {"models/customers.sql"}, set(), db)
+            update_context(context, root, {"models/customers.sql"}, set(), db)
         assert signal_calls["count"] == len(
             [loader for loader in context._loaders if isinstance(loader, SqlMeshLoader)]
         )

@@ -54,7 +54,7 @@ def run_profile(root: Path, out: Path | None) -> int:
     from sqlmesh.core.context import Context
 
     from src.db import ProjectDB
-    from src.parse import column_lineage, context_reload, sqlmesh_parser
+    from src.parse import column_lineage, context_update, sqlmesh_parser
     from src.processor import ProjectProcessor
 
     totals: dict[str, float] = {}
@@ -66,23 +66,23 @@ def run_profile(root: Path, out: Path | None) -> int:
         _wrap_accumulate(ProjectProcessor, "__init__", "ProjectProcessor.__init__", totals, counts),
         _wrap_accumulate(ProjectProcessor, "process", "ProjectProcessor.process", totals, counts),
         _wrap_accumulate(
-            context_reload,
-            "reload_context",
-            "context_reload.reload_context",
+            context_update,
+            "update_context",
+            "context_update.update_context",
             totals,
             counts,
         ),
         _wrap_accumulate(
-            context_reload,
-            "incremental_model_reload",
-            "context_reload.incremental_model",
+            context_update,
+            "incremental_model_update",
+            "context_update.incremental_model",
             totals,
             counts,
         ),
         _wrap_accumulate(
-            context_reload,
-            "_reload_signals",
-            "context_reload._reload_signals",
+            context_update,
+            "_update_signals",
+            "context_update._update_signals",
             totals,
             counts,
         ),

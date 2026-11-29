@@ -11,7 +11,7 @@ import xxhash
 from src.assigner import GlobalIDAssigner
 from src.db import BATCH_TABLES, ProjectDB
 from src.git_utils import path_spec_for_indexing, relative_path_is_ignored
-from src.parse import context_reload
+from src.parse import context_update
 from src.parse.model_utils import clear_model_file_cache
 from src.parse.parse_utils import project_cwd
 from src.parse.sqlmesh_parser import SQLMeshParser
@@ -266,7 +266,7 @@ class ProjectProcessor:
             path: meta for path, meta in self.directories_snapshot.items() if meta["seen"]
         }
         with project_cwd(self.root):
-            reloaded = context_reload.reload_context(
+            updated = context_update.update_context(
                 self.parser.context,
                 self.root,
                 self.changed_paths,
@@ -274,7 +274,7 @@ class ProjectProcessor:
                 self.db,
             )
         models_indexed = 0
-        if reloaded or full or self.files_indexed or deleted:
+        if updated or full or self.files_indexed or deleted:
             sync_tests = (
                 full or deleted or any(file_path_is_test(path) for path in self.changed_paths)
             )
