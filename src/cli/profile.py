@@ -173,8 +173,8 @@ def run_profile(root: Path, out: Path | None) -> int:
         ),
         _wrap_accumulate(
             sqlmesh_parser.SQLMeshParser,
-            "_sync_tests",
-            "parser._sync_tests",
+            "_rescan_tests",
+            "parser._rescan_tests",
             totals,
             counts,
         ),

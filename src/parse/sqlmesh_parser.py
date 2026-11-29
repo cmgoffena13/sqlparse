@@ -59,6 +59,7 @@ from src.parse.sqlmesh_utils import (
     install_parse_only_engine_support,
 )
 from src.parse.test_utils import fixture_column_names, test_line_span
+from src.processor_utils import file_path_is_test
 from src.utils import snapshot_hash
 
 FLUSH_BATCH_SIZE = 1000
@@ -127,6 +128,7 @@ class SQLMeshParser:
         *,
         show_progress: bool = False,
         sync_tests: bool = True,
+        test_file_ids: list[int] | None = None,
         sync_macros: bool = True,
         sync_audits: bool = True,
         sync_signals: bool = True,
@@ -251,19 +253,33 @@ class SQLMeshParser:
         if sync_materializations:
             self.db.delete_materializations(materializations_snapshot)
 
-        tests_snapshot = self.db.get_tests_snapshot()
-        test_references_snapshot = self.db.get_test_references_snapshot()
-        self._sync_tests(
-            files_snapshot,
-            models_snapshot,
-            columns_index,
-            tests_snapshot,
-            test_references_snapshot,
-            rescan=sync_tests,
-        )
-
-        self.db.delete_test_references(test_references_snapshot)
-        self.db.delete_tests(tests_snapshot)
+        if sync_tests:
+            scoped_test_file_ids = (
+                test_file_ids
+                if test_file_ids is not None
+                else [row["id"] for path, row in files_snapshot.items() if file_path_is_test(path)]
+            )
+            tests_snapshot = (
+                self.db.get_tests_snapshot_for_files(scoped_test_file_ids)
+                if scoped_test_file_ids
+                else {}
+            )
+            scoped_test_ids = [row["id"] for row in tests_snapshot.values()]
+            test_references_snapshot = (
+                self.db.get_test_references_snapshot_for_tests(scoped_test_ids)
+                if scoped_test_ids
+                else {}
+            )
+            self._rescan_tests(
+                files_snapshot,
+                models_snapshot,
+                columns_index,
+                tests_snapshot,
+                test_references_snapshot,
+                file_ids=set(scoped_test_file_ids),
+            )
+            self.db.delete_test_references(test_references_snapshot)
+            self.db.delete_tests(tests_snapshot)
 
         relation_count_ids = set(extract_ids)
         if link_model_ids:
@@ -1069,30 +1085,6 @@ class SQLMeshParser:
                 "seen": True,
             }
 
-    def _sync_tests(
-        self,
-        files_snapshot: dict[str, FileSnapshot],
-        models_snapshot: dict[str, ModelSnapshot],
-        columns_snapshot: dict[str, ColumnSnapshot],
-        tests_snapshot: dict[str, TestSnapshot],
-        test_references_snapshot: dict[str, TestReferenceSnapshot],
-        *,
-        rescan: bool,
-    ) -> None:
-        if not rescan:
-            for prior in tests_snapshot.values():
-                prior["seen"] = True
-            for prior in test_references_snapshot.values():
-                prior["seen"] = True
-        else:
-            self._rescan_tests(
-                files_snapshot,
-                models_snapshot,
-                columns_snapshot,
-                tests_snapshot,
-                test_references_snapshot,
-            )
-
     def _rescan_tests(
         self,
         files_snapshot: dict[str, FileSnapshot],
@@ -1100,11 +1092,18 @@ class SQLMeshParser:
         columns_snapshot: dict[str, ColumnSnapshot],
         tests_snapshot: dict[str, TestSnapshot],
         test_references_snapshot: dict[str, TestReferenceSnapshot],
+        *,
+        file_ids: set[int],
     ) -> None:
         column_name_index = build_column_name_index(columns_snapshot)
         for metadata in self.context._model_test_metadata:
             path = Path(str(metadata.path))
-            file_id = self._file_id(path, files_snapshot)
+            relative = path.resolve().relative_to(self.root).as_posix()
+            if relative not in files_snapshot:
+                continue
+            file_id = files_snapshot[relative]["id"]
+            if file_id not in file_ids:
+                continue
             model = self.context.get_model(metadata.model_name)
             if model is None or model_qualified_name(model) not in models_snapshot:
                 continue

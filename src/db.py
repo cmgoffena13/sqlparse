@@ -600,16 +600,34 @@ class ProjectDB:
         query = f"DELETE FROM column_lineage WHERE ref_column_model_id IN ({placeholders})"  # noqa: S608
         self.exec_tran(query, tuple(model_ids))
 
-    def get_tests_snapshot(self) -> dict[str, TestSnapshot]:
-        cursor = self.connection.execute("SELECT id, file_id, name, snapshot_hash FROM tests")
+    def get_tests_snapshot_for_files(self, file_ids: list[int]) -> dict[str, TestSnapshot]:
+        placeholders = ",".join(["?"] * len(file_ids))
+        cursor = self.connection.execute(
+            f"""
+            SELECT id, file_id, name, snapshot_hash
+            FROM tests
+            WHERE file_id IN ({placeholders})
+            """,  # noqa: S608
+            tuple(file_ids),
+        )
         return {f"{row['file_id']}:{row['name']}": self._test_snapshot(row) for row in cursor}
 
     def delete_tests(self, tests: dict[str, TestSnapshot]) -> None:
         test_ids = [row["id"] for row in tests.values() if not row["seen"]]
         self.delete_ids("tests", test_ids)
 
-    def get_test_references_snapshot(self) -> dict[str, TestReferenceSnapshot]:
-        cursor = self.connection.execute("SELECT test_id, column_id FROM test_references")
+    def get_test_references_snapshot_for_tests(
+        self, test_ids: list[int]
+    ) -> dict[str, TestReferenceSnapshot]:
+        placeholders = ",".join(["?"] * len(test_ids))
+        cursor = self.connection.execute(
+            f"""
+            SELECT test_id, column_id
+            FROM test_references
+            WHERE test_id IN ({placeholders})
+            """,  # noqa: S608
+            tuple(test_ids),
+        )
         return {
             f"{row['test_id']}:{row['column_id']}": self._test_reference_snapshot(row)
             for row in cursor

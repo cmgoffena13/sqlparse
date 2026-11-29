@@ -471,7 +471,7 @@ def test_incremental_model_edit_rewrites_lineage_by_model_id(
         db.close()
 
 
-def test_incremental_process_skips_test_line_span_when_tests_unchanged(
+def test_incremental_test_edit_scopes_tests_and_refs_to_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sushi"
@@ -480,19 +480,79 @@ def test_incremental_process_skips_test_line_span_when_tests_unchanged(
     processor = ProjectProcessor(db, root)
     try:
         processor.process(full=True)
-        span_calls = {"count": 0}
+        test_file_id = db.connection.execute(
+            "SELECT id FROM files WHERE path = ?",
+            ("tests/test_orders.yaml",),
+        ).fetchone()["id"]
+        test_ids = [
+            int(row["id"])
+            for row in db.fetch("SELECT id FROM tests WHERE file_id = ?", (test_file_id,))
+        ]
+        file_loads: list[list[int]] = []
+        ref_loads: list[list[int]] = []
+        real_tests = ProjectDB.get_tests_snapshot_for_files
+        real_refs = ProjectDB.get_test_references_snapshot_for_tests
+
+        def tracking_tests(self: ProjectDB, file_ids: list[int]) -> object:
+            file_loads.append(list(file_ids))
+            return real_tests(self, file_ids)
+
+        def tracking_refs(self: ProjectDB, ids: list[int]) -> object:
+            ref_loads.append(list(ids))
+            return real_refs(self, ids)
+
+        monkeypatch.setattr(ProjectDB, "get_tests_snapshot_for_files", tracking_tests)
+        monkeypatch.setattr(ProjectDB, "get_test_references_snapshot_for_tests", tracking_refs)
+        test_file = root / "tests" / "test_orders.yaml"
+        test_file.write_text(test_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        time.sleep(0.01)
+        processor.process()
+        assert file_loads == [[test_file_id]]
+        assert len(ref_loads) == 1
+        assert set(ref_loads[0]) == set(test_ids)
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_process_skips_test_snapshots_when_tests_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        loads = {"tests": 0, "refs": 0, "spans": 0}
+        real_tests = ProjectDB.get_tests_snapshot_for_files
+        real_refs = ProjectDB.get_test_references_snapshot_for_tests
         real_span = parse_test_utils.test_line_span
 
+        def tracking_tests(self: ProjectDB, file_ids: list[int]) -> object:
+            loads["tests"] += 1
+            return real_tests(self, file_ids)
+
+        def tracking_refs(self: ProjectDB, test_ids: list[int]) -> object:
+            loads["refs"] += 1
+            return real_refs(self, test_ids)
+
         def tracking_span(path: Path, test_name: str) -> tuple[int, int]:
-            span_calls["count"] += 1
+            loads["spans"] += 1
             return real_span(path, test_name)
 
+        monkeypatch.setattr(ProjectDB, "get_tests_snapshot_for_files", tracking_tests)
+        monkeypatch.setattr(ProjectDB, "get_test_references_snapshot_for_tests", tracking_refs)
         monkeypatch.setattr("src.parse.sqlmesh_parser.test_line_span", tracking_span)
         customers = root / "models" / "customers.sql"
         _mutate_customers_query(customers)
         time.sleep(0.01)
         processor.process()
-        assert span_calls["count"] == 0
+        assert loads == {"tests": 0, "refs": 0, "spans": 0}
+        customers.unlink()
+        time.sleep(0.01)
+        processor.process()
+        assert loads == {"tests": 0, "refs": 0, "spans": 0}
     finally:
         processor.close()
         db.close()
