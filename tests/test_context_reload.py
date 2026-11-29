@@ -3,8 +3,9 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from sqlmesh.core.audit import ModelAudit
 from sqlmesh.core.context import Context
-from sqlmesh.core.loader import SqlMeshLoader
+from sqlmesh.core.loader import CacheBase, SqlMeshLoader
 from sqlmesh.core.macros import MacroRegistry
 from sqlmesh.core.model import Model
 from sqlmesh.core.model.schema import update_model_schemas
@@ -75,7 +76,7 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
         == "incremental"
     )
     (root / "seeds").mkdir()
-    seed_mode, _, _, seed_paths, _, _ = _classify_paths(
+    seed_mode, _, _, seed_paths, _, _, _ = _classify_paths(
         {"seeds/raw_seed.csv"},
         set(),
         root=root,
@@ -83,7 +84,7 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert seed_mode == "incremental"
     assert seed_paths == ["seeds/raw_seed.csv"]
-    non_csv_mode, _, _, non_csv_seed_paths, _, _ = _classify_paths(
+    non_csv_mode, _, _, non_csv_seed_paths, _, _, _ = _classify_paths(
         {"seeds/values.txt"},
         set(),
         root=root,
@@ -91,6 +92,22 @@ def test_classify_paths_uses_config_roots(tmp_path: Path) -> None:
     )
     assert non_csv_mode == "incremental"
     assert non_csv_seed_paths == ["seeds/values.txt"]
+    external_mode, _, _, _, _, _, reload_externals = _classify_paths(
+        {"external_models.yaml"},
+        set(),
+        root=root,
+        config_roots=roots,
+    )
+    assert external_mode == "incremental"
+    assert reload_externals is True
+    nested_external_mode, _, _, _, _, _, nested_reload_externals = _classify_paths(
+        {"external_models/foo.yaml"},
+        set(),
+        root=root,
+        config_roots=roots,
+    )
+    assert nested_external_mode == "incremental"
+    assert nested_reload_externals is True
     assert (
         _classify_paths(
             {"docs/models/notes.sql"},
@@ -247,6 +264,80 @@ def test_reload_context_audit_skips_full_load(
         assert load_calls["count"] == 0
         assert audit_loads["count"] >= 1
         assert "not_null_customer_id" in context._audits
+    finally:
+        db.close()
+
+
+def test_reload_context_external_models_skips_full_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    try:
+        ProjectProcessor(db, root).process(full=True)
+        install_parse_only_engine_support()
+        with project_cwd(root):
+            context = Context(paths=root, load=False)
+            context.load(update_schemas=True)
+        external = root / "external_models.yaml"
+        external.write_text(
+            external.read_text(encoding="utf-8").replace(
+                "amount_cents: int", "amount_cents: bigint"
+            ),
+            encoding="utf-8",
+        )
+        load_calls = {"count": 0}
+        real_load = Context.load
+
+        def tracking_load(
+            self: Context,
+            update_schemas: bool = True,
+            model_fqns: set[str] | None = None,
+            use_project_index: bool = False,
+        ) -> Context:
+            load_calls["count"] += 1
+            return cast(
+                Context,
+                real_load(
+                    self,
+                    update_schemas=update_schemas,
+                    model_fqns=model_fqns,
+                    use_project_index=use_project_index,
+                ),
+            )
+
+        monkeypatch.setattr(Context, "load", tracking_load)
+        external_loads = {"count": 0}
+        real_load_externals = SqlMeshLoader._load_external_models
+
+        def tracking_load_externals(
+            self: SqlMeshLoader,
+            audits: UniqueKeyDict[str, ModelAudit],
+            cache: CacheBase,
+            gateway: str | None = None,
+        ) -> object:
+            external_loads["count"] += 1
+            return real_load_externals(self, audits, cache, gateway)
+
+        monkeypatch.setattr(SqlMeshLoader, "_load_external_models", tracking_load_externals)
+        reloaded_paths: list[str] = []
+        real_incremental = incremental_model_reload
+
+        def tracking_incremental(
+            context: Context, project_root: Path, relative_paths: list[str]
+        ) -> None:
+            reloaded_paths.extend(relative_paths)
+            real_incremental(context, project_root, relative_paths)
+
+        monkeypatch.setattr(
+            "src.parse.context_reload.incremental_model_reload", tracking_incremental
+        )
+        with project_cwd(root):
+            assert reload_context(context, root, {"external_models.yaml"}, set(), db) is True
+        assert load_calls["count"] == 0
+        assert external_loads["count"] >= 1
+        assert "models/customers.sql" in reloaded_paths
     finally:
         db.close()
 

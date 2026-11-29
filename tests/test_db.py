@@ -82,6 +82,54 @@ def test_bulk_insert_upserts_search_docs_snapshot_and_fts(tmp_path: Path) -> Non
     assert snapshot["7"]["seen"] is False
 
 
+def test_model_paths_for_model_dependents_walks_transitive_edges(tmp_path: Path) -> None:
+    db = ProjectDB(tmp_path)
+    try:
+        db.connection.executescript(
+            """
+            INSERT INTO directories (id, parent_id, name, path, depth)
+            VALUES (1, NULL, '.', '.', 0);
+            INSERT INTO files (
+                id, directory_id, name, path, normalized_path, language, content_hash,
+                mtime_ns, size_bytes, line_count, is_test, is_config, is_seed
+            ) VALUES
+                (1, 1, 'external_models.yaml', 'external_models.yaml', 'external_models',
+                 'yaml', 'h', 0, 0, 1, 0, 0, 0),
+                (2, 1, 'a.sql', 'models/a.sql', 'models/a', 'sql', 'h', 0, 0, 1, 0, 0, 0),
+                (3, 1, 'b.sql', 'models/b.sql', 'models/b', 'sql', 'h', 0, 0, 1, 0, 0, 0);
+            INSERT INTO projects (id, name) VALUES (1, 'p');
+            INSERT INTO project_gateways (
+                id, project_id, name, catalog_name, dialect, is_default, snapshot_hash
+            ) VALUES (1, 1, 'local', 'c', 'duckdb', 1, 'g');
+            INSERT INTO models (
+                id, file_id, gateway_id, dialect, schema_name, qualified_name, kind,
+                is_blueprint, time_column, grain, config_start_line, config_end_line,
+                description, snapshot_hash, data_hash, metadata_hash
+            ) VALUES
+                (1, 1, 1, 'duckdb', 'raw', 'memory.raw.ext', 'EXTERNAL', 0, NULL, NULL,
+                 1, 1, NULL, 'mh', 'dh1', 'mdh'),
+                (2, 2, 1, 'duckdb', 's', 'memory.s.a', 'FULL', 0, NULL, NULL,
+                 1, 1, NULL, 'mh', 'dh2', 'mdh'),
+                (3, 3, 1, 'duckdb', 's', 'memory.s.b', 'FULL', 0, NULL, NULL,
+                 1, 1, NULL, 'mh', 'dh3', 'mdh');
+            INSERT INTO column_lineage (
+                id, ref_column_id, ref_column_model_id, ref_column_query_name,
+                ref_column_qualified_name, source_column_id, source_models_id,
+                source_query_name, source_column_qualified_name,
+                source_line, ref_line, ref_kind, ref_context, snapshot_hash
+            ) VALUES
+                (1, 1, 2, 'q', 'r', 2, 1, 'q', 's', 1, 1, 'column', 'select', 'h'),
+                (2, 3, 3, 'q', 'r', 4, 2, 'q', 's', 1, 1, 'column', 'select', 'h');
+            """
+        )
+        paths = db.model_paths_for_model_dependents(["memory.raw.ext"])
+        empty = db.model_paths_for_model_dependents([])
+    finally:
+        db.close()
+    assert paths == ["models/a.sql", "models/b.sql"]
+    assert empty == []
+
+
 def test_recreate_schema_keeps_column_lineage_shape(tmp_path: Path) -> None:
     db = ProjectDB(tmp_path)
     try:

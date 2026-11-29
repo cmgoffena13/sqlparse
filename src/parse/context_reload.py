@@ -6,6 +6,7 @@ from sqlmesh.core.audit import ModelAudit
 from sqlmesh.core.context import Context
 from sqlmesh.core.loader import Loader, SqlMeshLoader
 from sqlmesh.core.model import Model
+from sqlmesh.core.model.kind import ModelKindName
 from sqlmesh.core.model.schema import update_model_schemas
 from sqlmesh.core.signal import signal
 from sqlmesh.utils import UniqueKeyDict, sys_path
@@ -13,6 +14,7 @@ from sqlmesh.utils.dag import DAG
 from sqlmesh.utils.jinja import JinjaMacroRegistry
 
 from src.db import ProjectDB
+from src.parse.model_utils import model_qualified_name
 
 
 def _config_roots(context: Context) -> list[Path]:
@@ -47,6 +49,11 @@ def _path_kind(absolute: Path, config_roots: list[Path]) -> str:
             kind = "signal"
         elif top == sqlmesh_constants.SEEDS:
             kind = "seed"
+        elif relative in (
+            sqlmesh_constants.EXTERNAL_MODELS_YAML,
+            sqlmesh_constants.EXTERNAL_MODELS_DEPRECATED_YAML,
+        ) or (top == sqlmesh_constants.EXTERNAL_MODELS and relative.endswith(".yaml")):
+            kind = "external"
     return kind
 
 
@@ -56,13 +63,14 @@ def _classify_paths(
     *,
     root: Path,
     config_roots: list[Path],
-) -> tuple[str, list[str], list[str], list[str], bool, bool]:
+) -> tuple[str, list[str], list[str], list[str], bool, bool, bool]:
     mode = "none"
     model_paths: list[str] = []
     macro_paths: list[str] = []
     seed_paths: list[str] = []
     reload_audits = False
     reload_signals = False
+    reload_externals = False
     workspace = root.resolve()
     for relative_path in changed_paths | deleted_paths:
         kind = _path_kind((workspace / relative_path).resolve(), config_roots)
@@ -82,7 +90,17 @@ def _classify_paths(
             reload_audits = True
         elif kind == "signal":
             reload_signals = True
-    return mode, model_paths, macro_paths, seed_paths, reload_audits, reload_signals
+        elif kind == "external":
+            reload_externals = True
+    return (
+        mode,
+        model_paths,
+        macro_paths,
+        seed_paths,
+        reload_audits,
+        reload_signals,
+        reload_externals,
+    )
 
 
 def reload_context(
@@ -93,7 +111,15 @@ def reload_context(
     db: ProjectDB,
 ) -> bool:
     roots = _config_roots(context)
-    mode, model_paths, macro_paths, seed_paths, reload_audits, reload_signals = _classify_paths(
+    (
+        mode,
+        model_paths,
+        macro_paths,
+        seed_paths,
+        reload_audits,
+        reload_signals,
+        reload_externals,
+    ) = _classify_paths(
         changed_paths,
         deleted_paths,
         root=root,
@@ -113,6 +139,13 @@ def reload_context(
             for path in db.model_paths_for_seed_files(seed_paths):
                 if path not in model_paths:
                     model_paths.append(path)
+        if reload_externals:
+            changed = _reload_externals(context, db)
+            for path in db.model_paths_for_model_dependents(changed):
+                if path not in model_paths:
+                    model_paths.append(path)
+            if not model_paths:
+                _rebuild_dag_and_schemas(context, [])
         if model_paths:
             incremental_model_reload(context, root, model_paths)
         if reload_audits:
@@ -167,6 +200,39 @@ def _reload_signals(context: Context) -> None:
         if isinstance(loader, SqlMeshLoader):
             with sys_path(loader.config_path):
                 loader._load_signals()
+
+
+def _reload_externals(context: Context, db: ProjectDB) -> list[str]:
+    prior = {
+        str(row["qualified_name"]): str(row["data_hash"])
+        for row in db.fetch("SELECT qualified_name, data_hash FROM models WHERE kind = 'EXTERNAL'")
+    }
+    loaded_models: dict[str, Model] = {}
+    new_by_name: dict[str, Model] = {}
+    for loader in context._loaders:
+        if isinstance(loader, SqlMeshLoader):
+            with sys_path(loader.config_path):
+                cache = SqlMeshLoader._Cache(loader, loader.config_path)
+                loaded = loader._load_external_models(
+                    context._audits,
+                    cache,
+                    context.selected_gateway,
+                )
+            loaded_models.update(loaded)
+            for model in loaded.values():
+                new_by_name[model_qualified_name(model)] = model
+    changed: list[str] = []
+    for name, model in new_by_name.items():
+        if name not in prior or prior[name] != model.data_hash:
+            changed.append(name)
+    for name in prior:
+        if name not in new_by_name:
+            changed.append(name)
+    for model in list(context._models.values()):
+        if model.kind.name == ModelKindName.EXTERNAL:
+            del context._models[model.fqn]
+    context._models.update(loaded_models)
+    return changed
 
 
 def _split_existing_deleted(root: Path, relative_paths: list[str]) -> tuple[list[Path], list[Path]]:

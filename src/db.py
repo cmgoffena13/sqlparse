@@ -454,6 +454,53 @@ class ProjectDB:
             paths = [str(row["path"]) for row in rows]
         return paths
 
+    def model_paths_for_model_dependents(self, qualified_names: list[str]) -> list[str]:
+        paths: list[str] = []
+        if qualified_names:
+            dependents: dict[str, list[str]] = {}
+            for row in self.fetch(
+                """
+                SELECT DISTINCT
+                    ref_models.qualified_name AS dependent_name,
+                    source_models.qualified_name AS dependency_name
+                FROM column_lineage AS lineage
+                INNER JOIN models AS ref_models
+                    ON ref_models.id = lineage.ref_column_model_id
+                INNER JOIN models AS source_models
+                    ON source_models.id = lineage.source_models_id
+                WHERE lineage.ref_column_model_id != lineage.source_models_id
+                """
+            ):
+                dependents.setdefault(str(row["dependency_name"]), []).append(
+                    str(row["dependent_name"])
+                )
+            seen: set[str] = set()
+            queue = list(qualified_names)
+            reached: list[str] = []
+            while queue:
+                name = queue.pop(0)
+                for child in dependents.get(name, []):
+                    if child not in seen:
+                        seen.add(child)
+                        reached.append(child)
+                        queue.append(child)
+            if reached:
+                placeholders = ",".join(["?"] * len(reached))
+                rows = self.fetch(
+                    f"""
+                    SELECT DISTINCT files.path AS path
+                    FROM models
+                    INNER JOIN files
+                        ON files.id = models.file_id
+                    WHERE models.qualified_name IN ({placeholders})
+                        AND models.kind != 'EXTERNAL'
+                    ORDER BY files.path
+                    """,  # noqa: S608
+                    tuple(reached),
+                )
+                paths = [str(row["path"]) for row in rows]
+        return paths
+
     def delete_model_macros(self, model_macros: dict[str, ModelMacroSnapshot]) -> None:
         rows = [
             (row["macro_name"], row["model_id"], row["query_id"])
