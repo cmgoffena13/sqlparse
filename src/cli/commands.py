@@ -101,7 +101,7 @@ def make_profile_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--incremental",
         action="store_true",
-        help="Profile process() against the existing index (after a file change)",
+        help="Profile against the existing index (after a file change)",
     )
     return parser
 
