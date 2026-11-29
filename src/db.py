@@ -110,21 +110,9 @@ class AuditSnapshot(TypedDict):
     seen: bool
 
 
-class ModelAuditSnapshot(TypedDict):
-    audit_name: str
-    model_id: int
-    seen: bool
-
-
 class SignalSnapshot(TypedDict):
     id: int
     snapshot_hash: str
-    seen: bool
-
-
-class ModelSignalSnapshot(TypedDict):
-    signal_name: str
-    model_id: int
     seen: bool
 
 
@@ -516,23 +504,6 @@ class ProjectDB:
         audit_ids = [row["id"] for row in audits.values() if not row["seen"]]
         self.delete_ids("audits", audit_ids)
 
-    def get_model_audits_snapshot(self) -> dict[str, ModelAuditSnapshot]:
-        cursor = self.connection.execute("SELECT audit_name, model_id FROM model_audits")
-        return {
-            f"{row['audit_name']}:{row['model_id']}": self._model_audit_snapshot(row)
-            for row in cursor
-        }
-
-    def delete_model_audits(self, model_audits: dict[str, ModelAuditSnapshot]) -> None:
-        rows = [
-            (row["audit_name"], row["model_id"]) for row in model_audits.values() if not row["seen"]
-        ]
-        with self.connection:
-            self.connection.executemany(
-                "DELETE FROM model_audits WHERE audit_name = ? AND model_id = ?",
-                rows,
-            )
-
     def list_audit_names(self) -> set[str]:
         cursor = self.connection.execute("SELECT name FROM audits")
         return {str(row["name"]) for row in cursor}
@@ -549,25 +520,6 @@ class ProjectDB:
     def delete_signals(self, signals: dict[str, SignalSnapshot]) -> None:
         signal_ids = [row["id"] for row in signals.values() if not row["seen"]]
         self.delete_ids("signals", signal_ids)
-
-    def get_model_signals_snapshot(self) -> dict[str, ModelSignalSnapshot]:
-        cursor = self.connection.execute("SELECT signal_name, model_id FROM model_signals")
-        return {
-            f"{row['signal_name']}:{row['model_id']}": self._model_signal_snapshot(row)
-            for row in cursor
-        }
-
-    def delete_model_signals(self, model_signals: dict[str, ModelSignalSnapshot]) -> None:
-        rows = [
-            (row["signal_name"], row["model_id"])
-            for row in model_signals.values()
-            if not row["seen"]
-        ]
-        with self.connection:
-            self.connection.executemany(
-                "DELETE FROM model_signals WHERE signal_name = ? AND model_id = ?",
-                rows,
-            )
 
     def list_signal_names(self) -> set[str]:
         cursor = self.connection.execute("SELECT name FROM signals")
@@ -759,24 +711,10 @@ class ProjectDB:
             "seen": False,
         }
 
-    def _model_audit_snapshot(self, row: sqlite3.Row) -> ModelAuditSnapshot:
-        return {
-            "audit_name": str(row["audit_name"]),
-            "model_id": int(row["model_id"]),
-            "seen": False,
-        }
-
     def _signal_snapshot(self, row: sqlite3.Row) -> SignalSnapshot:
         return {
             "id": int(row["id"]),
             "snapshot_hash": str(row["snapshot_hash"]),
-            "seen": False,
-        }
-
-    def _model_signal_snapshot(self, row: sqlite3.Row) -> ModelSignalSnapshot:
-        return {
-            "signal_name": str(row["signal_name"]),
-            "model_id": int(row["model_id"]),
             "seen": False,
         }
 

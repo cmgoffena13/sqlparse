@@ -154,6 +154,42 @@ def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
         db.close()
 
 
+def test_incremental_audit_edit_syncs_defs_without_model_audit_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        calls = {"audits": 0, "delete_for_models": 0}
+        real_audits = ProjectDB.get_audits_snapshot
+        real_delete = ProjectDB.delete_model_audits_for_models
+
+        def tracking_audits(self: ProjectDB) -> object:
+            calls["audits"] += 1
+            return real_audits(self)
+
+        def tracking_delete(self: ProjectDB, model_ids: list[int]) -> None:
+            calls["delete_for_models"] += 1
+            real_delete(self, model_ids)
+
+        monkeypatch.setattr(ProjectDB, "get_audits_snapshot", tracking_audits)
+        monkeypatch.setattr(ProjectDB, "delete_model_audits_for_models", tracking_delete)
+        audit = root / "audits" / "not_null_customer_id.sql"
+        audit.write_text(
+            audit.read_text(encoding="utf-8") + "\n",
+            encoding="utf-8",
+        )
+        time.sleep(0.01)
+        processor.process()
+        assert calls == {"audits": 1, "delete_for_models": 0}
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_incremental_macro_edit_still_loads_macros_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

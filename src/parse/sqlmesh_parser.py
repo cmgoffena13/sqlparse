@@ -15,9 +15,7 @@ from src.db import (
     FileSnapshot,
     MacroSnapshot,
     MaterializationSnapshot,
-    ModelAuditSnapshot,
     ModelMaterializationSnapshot,
-    ModelSignalSnapshot,
     ModelSnapshot,
     ProjectDB,
     ProjectGatewaySnapshot,
@@ -148,24 +146,20 @@ class SQLMeshParser:
             known_macros = self.db.list_macro_names()
 
         audits_snapshot: dict[str, AuditSnapshot] = {}
-        model_audits_snapshot: dict[str, ModelAuditSnapshot] = {}
         known_audits: set[str]
         if sync_audits:
             audits_snapshot = self.db.get_audits_snapshot()
             self._sync_audits(files_snapshot, audits_snapshot)
             known_audits = set(audits_snapshot)
-            model_audits_snapshot = self.db.get_model_audits_snapshot()
         else:
             known_audits = self.db.list_audit_names()
 
         signals_snapshot: dict[str, SignalSnapshot] = {}
-        model_signals_snapshot: dict[str, ModelSignalSnapshot] = {}
         known_signals: set[str]
         if sync_signals:
             signals_snapshot = self.db.get_signals_snapshot()
             self._sync_signals(files_snapshot, signals_snapshot)
             known_signals = set(signals_snapshot)
-            model_signals_snapshot = self.db.get_model_signals_snapshot()
         else:
             known_signals = self.db.list_signal_names()
 
@@ -181,12 +175,6 @@ class SQLMeshParser:
         extract_models: list[Model] = []
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
-            if sync_audits:
-                self._sync_model_audits(model, models_snapshot, known_audits, model_audits_snapshot)
-            if sync_signals:
-                self._sync_model_signals(
-                    model, models_snapshot, known_signals, model_signals_snapshot
-                )
             self._sync_model_materializations(
                 model,
                 models_snapshot,
@@ -246,25 +234,16 @@ class SQLMeshParser:
         if sync_macros:
             self.db.delete_macros(macros_snapshot)
 
+        if link_model_ids:
+            self.db.delete_model_audits_for_models(link_model_ids)
+            self.db.delete_model_signals_for_models(link_model_ids)
+        for model in extract_models:
+            self._sync_model_audits(model, models_snapshot, known_audits)
+            self._sync_model_signals(model, models_snapshot, known_signals)
         if sync_audits:
-            self.db.delete_model_audits(model_audits_snapshot)
             self.db.delete_audits(audits_snapshot)
-        else:
-            if link_model_ids:
-                self.db.delete_model_audits_for_models(link_model_ids)
-            rewritten_audits: dict[str, ModelAuditSnapshot] = {}
-            for model in extract_models:
-                self._sync_model_audits(model, models_snapshot, known_audits, rewritten_audits)
-
         if sync_signals:
-            self.db.delete_model_signals(model_signals_snapshot)
             self.db.delete_signals(signals_snapshot)
-        else:
-            if link_model_ids:
-                self.db.delete_model_signals_for_models(link_model_ids)
-            rewritten_signals: dict[str, ModelSignalSnapshot] = {}
-            for model in extract_models:
-                self._sync_model_signals(model, models_snapshot, known_signals, rewritten_signals)
 
         self.db.delete_model_materializations(model_materializations_snapshot)
         self.db.delete_materializations(materializations_snapshot)
@@ -722,57 +701,24 @@ class SQLMeshParser:
         model: Model,
         models_snapshot: dict[str, ModelSnapshot],
         known_audits: set[str],
-        model_audits_snapshot: dict[str, ModelAuditSnapshot],
     ) -> None:
         model_id = models_snapshot[model_qualified_name(model)]["id"]
         audit_names = {audit_name for audit_name, _ in model.audits}
         audit_names |= set(model.audit_definitions)
         for audit_name in audit_names:
-            if audit_name not in known_audits:
-                continue
-            key = f"{audit_name}:{model_id}"
-            prior = model_audits_snapshot.get(key)
-            if prior is None:
+            if audit_name in known_audits:
                 self._queue("model_audits", {"audit_name": audit_name, "model_id": model_id})
-                model_audits_snapshot[key] = {
-                    "audit_name": audit_name,
-                    "model_id": model_id,
-                    "seen": True,
-                }
-                continue
-            model_audits_snapshot[key] = {
-                "audit_name": audit_name,
-                "model_id": model_id,
-                "seen": True,
-            }
 
     def _sync_model_signals(
         self,
         model: Model,
         models_snapshot: dict[str, ModelSnapshot],
         known_signals: set[str],
-        model_signals_snapshot: dict[str, ModelSignalSnapshot],
     ) -> None:
         model_id = models_snapshot[model_qualified_name(model)]["id"]
-        signal_names = {signal_name for signal_name, _ in model.signals}
-        for signal_name in signal_names:
-            if signal_name not in known_signals:
-                continue
-            key = f"{signal_name}:{model_id}"
-            prior = model_signals_snapshot.get(key)
-            if prior is None:
+        for signal_name, _ in model.signals:
+            if signal_name in known_signals:
                 self._queue("model_signals", {"signal_name": signal_name, "model_id": model_id})
-                model_signals_snapshot[key] = {
-                    "signal_name": signal_name,
-                    "model_id": model_id,
-                    "seen": True,
-                }
-                continue
-            model_signals_snapshot[key] = {
-                "signal_name": signal_name,
-                "model_id": model_id,
-                "seen": True,
-            }
 
     def _sync_model_materializations(
         self,
