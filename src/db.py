@@ -361,15 +361,38 @@ class ProjectDB:
         query = f"DELETE FROM queries WHERE model_id IN ({placeholders})"  # noqa: S608
         self.exec_tran(query, tuple(model_ids))
 
-    def get_columns_snapshot(self) -> dict[str, ColumnSnapshot]:
+    def get_columns_snapshot_for_models(self, model_ids: list[int]) -> dict[str, ColumnSnapshot]:
+        placeholders = ",".join(["?"] * len(model_ids))
         cursor = self.connection.execute(
-            "SELECT id, model_id, qualified_name, snapshot_hash FROM columns"
+            f"""
+            SELECT id, model_id, qualified_name, snapshot_hash
+            FROM columns
+            WHERE model_id IN ({placeholders})
+            """,  # noqa: S608
+            tuple(model_ids),
         )
         return {str(row["qualified_name"]): self._column_snapshot(row) for row in cursor}
+
+    def get_columns_id_index(self) -> dict[str, ColumnSnapshot]:
+        cursor = self.connection.execute("SELECT id, model_id, qualified_name FROM columns")
+        return {
+            str(row["qualified_name"]): {
+                "id": int(row["id"]),
+                "model_id": int(row["model_id"]),
+                "snapshot_hash": "",
+                "seen": True,
+            }
+            for row in cursor
+        }
 
     def delete_columns(self, columns: dict[str, ColumnSnapshot]) -> None:
         column_ids = [row["id"] for row in columns.values() if not row["seen"]]
         self.delete_ids("columns", column_ids)
+
+    def delete_columns_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM columns WHERE model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
 
     def delete_search_docs_for_models(self, model_names: list[str]) -> None:
         placeholders = ",".join(["?"] * len(model_names))

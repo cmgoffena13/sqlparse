@@ -103,6 +103,84 @@ def test_incremental_model_edit_skips_macro_file_reads_for_unchanged_models(
         db.close()
 
 
+def test_incremental_model_edit_scopes_columns_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        customers_id = db.connection.execute(
+            "SELECT id FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        ).fetchone()["id"]
+        column_loads: list[list[int]] = []
+        id_index_loads = {"count": 0}
+        real_columns = ProjectDB.get_columns_snapshot_for_models
+        real_id_index = ProjectDB.get_columns_id_index
+
+        def tracking_columns(self: ProjectDB, model_ids: list[int]) -> object:
+            column_loads.append(list(model_ids))
+            return real_columns(self, model_ids)
+
+        def tracking_id_index(self: ProjectDB) -> object:
+            id_index_loads["count"] += 1
+            return real_id_index(self)
+
+        monkeypatch.setattr(ProjectDB, "get_columns_snapshot_for_models", tracking_columns)
+        monkeypatch.setattr(ProjectDB, "get_columns_id_index", tracking_id_index)
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert processor.files_indexed == 1
+        assert column_loads == [[customers_id]]
+        assert id_index_loads["count"] == 1
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM columns WHERE model_id = ?",
+                (customers_id,),
+            ).fetchone()["n"]
+            > 0
+        )
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_audit_edit_skips_columns_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        loads = {"columns": 0, "id_index": 0}
+
+        def tracking_columns(_self: ProjectDB, _model_ids: list[int]) -> object:
+            loads["columns"] += 1
+            raise AssertionError("get_columns_snapshot_for_models should not run")
+
+        def tracking_id_index(_self: ProjectDB) -> object:
+            loads["id_index"] += 1
+            raise AssertionError("get_columns_id_index should not run")
+
+        monkeypatch.setattr(ProjectDB, "get_columns_snapshot_for_models", tracking_columns)
+        monkeypatch.setattr(ProjectDB, "get_columns_id_index", tracking_id_index)
+        audit = root / "audits" / "not_null_customer_id.sql"
+        audit.write_text(audit.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        time.sleep(0.01)
+        processor.process()
+        assert loads == {"columns": 0, "id_index": 0}
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

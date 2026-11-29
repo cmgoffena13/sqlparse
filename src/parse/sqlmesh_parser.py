@@ -168,10 +168,6 @@ class SQLMeshParser:
 
         models_snapshot = self.db.get_models_snapshot()
         model_materializations_snapshot = self.db.get_model_materializations_snapshot()
-        columns_snapshot = self.db.get_columns_snapshot()
-        columns_by_model: dict[int, list[ColumnSnapshot]] = {}
-        for prior_column in columns_snapshot.values():
-            columns_by_model.setdefault(prior_column["model_id"], []).append(prior_column)
         extract_models: list[Model] = []
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
@@ -183,10 +179,6 @@ class SQLMeshParser:
             )
             if need_extract:
                 extract_models.append(model)
-            else:
-                model_key = model_qualified_name(model)
-                model_id = models_snapshot[model_key]["id"]
-                self._retain_model_columns(columns_by_model.get(model_id, []))
 
         extract_ids = [
             models_snapshot[model_qualified_name(model)]["id"] for model in extract_models
@@ -200,10 +192,16 @@ class SQLMeshParser:
             self.db.delete_search_docs_for_models(doc_model_names)
 
         queries_snapshot: dict[str, QuerySnapshot] = {}
+        columns_snapshot: dict[str, ColumnSnapshot] = {}
+        columns_index: dict[str, ColumnSnapshot] = {}
         if extract_ids:
             queries_snapshot = self.db.get_queries_snapshot_for_models(extract_ids)
             for prior_query in queries_snapshot.values():
                 self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
+            columns_snapshot = self.db.get_columns_snapshot_for_models(extract_ids)
+            columns_index = self.db.get_columns_id_index()
+        elif sync_tests:
+            columns_index = self.db.get_columns_id_index()
 
         bundles = (
             self._extract_models(extract_models, show_progress=show_progress)
@@ -224,6 +222,11 @@ class SQLMeshParser:
                 columns_snapshot,
                 bundle.columns,
             )
+        for qualified_name, row in columns_snapshot.items():
+            if row["seen"]:
+                columns_index[qualified_name] = row
+            else:
+                columns_index.pop(qualified_name, None)
 
         if link_model_ids:
             self.db.delete_model_macros_for_models(link_model_ids)
@@ -253,7 +256,7 @@ class SQLMeshParser:
         self._sync_tests(
             files_snapshot,
             models_snapshot,
-            columns_snapshot,
+            columns_index,
             tests_snapshot,
             test_references_snapshot,
             rescan=sync_tests,
@@ -267,7 +270,7 @@ class SQLMeshParser:
             relation_count_ids.update(self.db.lineage_neighbor_model_ids(link_model_ids))
             self.db.delete_column_lineage_for_models(link_model_ids)
         column_lineage_snapshot: dict[str, ColumnLineageSnapshot] = {}
-        column_name_index = build_column_name_index(columns_snapshot)
+        column_name_index = build_column_name_index(columns_index)
         model_name_to_id = {
             model_qualified_name(synced): models_snapshot[model_qualified_name(synced)]["id"]
             for synced in self.context.models.values()
@@ -277,7 +280,7 @@ class SQLMeshParser:
             self._sync_column_lineage(
                 model,
                 models_snapshot,
-                columns_snapshot,
+                columns_index,
                 column_lineage_snapshot,
                 lineage_refs[model_qualified_name(model)],
                 column_name_index,
@@ -285,6 +288,8 @@ class SQLMeshParser:
             )
 
         self.db.delete_columns(columns_snapshot)
+        if deleted_ids:
+            self.db.delete_columns_for_models(deleted_ids)
         self.db.delete_queries(queries_snapshot)
         if deleted_ids:
             self.db.delete_queries_for_models(deleted_ids)
@@ -654,10 +659,6 @@ class SQLMeshParser:
                 "seen": True,
             }
         return need_extract
-
-    def _retain_model_columns(self, columns: list[ColumnSnapshot]) -> None:
-        for prior in columns:
-            prior["seen"] = True
 
     def _model_query_spans(self, bundle: ModelExtractBundle) -> list[tuple[str, int, int]]:
         spans: list[tuple[str, int, int]] = []
