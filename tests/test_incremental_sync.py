@@ -102,6 +102,87 @@ def test_incremental_model_edit_skips_macro_file_reads_for_unchanged_models(
         db.close()
 
 
+def test_incremental_model_edit_skips_macro_audit_signal_definition_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        calls = {"macros": 0, "audits": 0, "signals": 0}
+        real_macros = ProjectDB.get_macros_snapshot
+        real_audits = ProjectDB.get_audits_snapshot
+        real_signals = ProjectDB.get_signals_snapshot
+
+        def tracking_macros(self: ProjectDB) -> object:
+            calls["macros"] += 1
+            return real_macros(self)
+
+        def tracking_audits(self: ProjectDB) -> object:
+            calls["audits"] += 1
+            return real_audits(self)
+
+        def tracking_signals(self: ProjectDB) -> object:
+            calls["signals"] += 1
+            return real_signals(self)
+
+        monkeypatch.setattr(ProjectDB, "get_macros_snapshot", tracking_macros)
+        monkeypatch.setattr(ProjectDB, "get_audits_snapshot", tracking_audits)
+        monkeypatch.setattr(ProjectDB, "get_signals_snapshot", tracking_signals)
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert processor.files_indexed == 1
+        assert calls == {"macros": 0, "audits": 0, "signals": 0}
+        customers_id = db.connection.execute(
+            "SELECT id FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        ).fetchone()["id"]
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM model_macros WHERE model_id = ?",
+                (customers_id,),
+            ).fetchone()["n"]
+            > 0
+        )
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_macro_edit_still_loads_macros_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        calls = {"macros": 0}
+        real_macros = ProjectDB.get_macros_snapshot
+
+        def tracking_macros(self: ProjectDB) -> object:
+            calls["macros"] += 1
+            return real_macros(self)
+
+        monkeypatch.setattr(ProjectDB, "get_macros_snapshot", tracking_macros)
+        macro = root / "macros" / "cents_to_dollars.sql"
+        macro.write_text(
+            macro.read_text(encoding="utf-8").replace("/ 100", "/ 100.0", 1),
+            encoding="utf-8",
+        )
+        time.sleep(0.01)
+        processor.process()
+        assert calls["macros"] == 1
+    finally:
+        processor.close()
+        db.close()
+
+
 def test_incremental_model_edit_rewrites_lineage_by_model_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

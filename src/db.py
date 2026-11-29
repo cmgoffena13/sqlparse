@@ -531,6 +531,15 @@ class ProjectDB:
                 rows,
             )
 
+    def list_macro_names(self) -> set[str]:
+        cursor = self.connection.execute("SELECT name FROM macros")
+        return {str(row["name"]) for row in cursor}
+
+    def delete_model_macros_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM model_macros WHERE model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
+
     def get_audits_snapshot(self) -> dict[str, AuditSnapshot]:
         cursor = self.connection.execute("SELECT id, name, snapshot_hash FROM audits")
         return {str(row["name"]): self._audit_snapshot(row) for row in cursor}
@@ -555,6 +564,15 @@ class ProjectDB:
                 "DELETE FROM model_audits WHERE audit_name = ? AND model_id = ?",
                 rows,
             )
+
+    def list_audit_names(self) -> set[str]:
+        cursor = self.connection.execute("SELECT name FROM audits")
+        return {str(row["name"]) for row in cursor}
+
+    def delete_model_audits_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM model_audits WHERE model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
 
     def get_signals_snapshot(self) -> dict[str, SignalSnapshot]:
         cursor = self.connection.execute("SELECT id, name, snapshot_hash FROM signals")
@@ -582,6 +600,15 @@ class ProjectDB:
                 "DELETE FROM model_signals WHERE signal_name = ? AND model_id = ?",
                 rows,
             )
+
+    def list_signal_names(self) -> set[str]:
+        cursor = self.connection.execute("SELECT name FROM signals")
+        return {str(row["name"]) for row in cursor}
+
+    def delete_model_signals_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM model_signals WHERE model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
 
     def get_materializations_snapshot(self) -> dict[str, MaterializationSnapshot]:
         cursor = self.connection.execute("SELECT id, name, snapshot_hash FROM materializations")

@@ -273,6 +273,23 @@ class ProjectProcessor:
             )
         models_indexed = 0
         if updated or full or self.files_indexed or deleted:
+            touched = self.changed_paths | deleted_paths
+            roots = context_update._config_roots(self.parser.context)
+            sync_macros = full
+            sync_audits = full
+            sync_signals = full
+            for relative_path in touched:
+                kind = context_update._path_kind((self.root / relative_path).resolve(), roots)
+                if kind == "macro":
+                    sync_macros = True
+                elif kind == "audit":
+                    sync_audits = True
+                elif kind == "signal":
+                    sync_signals = True
+                elif kind == "full":
+                    sync_macros = True
+                    sync_audits = True
+                    sync_signals = True
             sync_tests = (
                 full or deleted or any(file_path_is_test(path) for path in self.changed_paths)
             )
@@ -280,6 +297,9 @@ class ProjectProcessor:
                 self.files_snapshot,
                 show_progress=full,
                 sync_tests=sync_tests,
+                sync_macros=sync_macros,
+                sync_audits=sync_audits,
+                sync_signals=sync_signals,
             )
 
         duration_ms = round((time.perf_counter() - start_time) * 1000)
