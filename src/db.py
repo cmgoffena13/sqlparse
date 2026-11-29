@@ -294,8 +294,40 @@ class ProjectDB:
         model_ids = [row["id"] for row in models.values() if not row["seen"]]
         self.delete_ids("models", model_ids)
 
-    def update_model_relation_counts(self, model_ids: list[int]) -> None:
-        if model_ids:
+    def update_model_relation_counts(self, model_ids: list[int] | None) -> None:
+        if model_ids is None:
+            with self.connection:
+                self.connection.execute(
+                    """
+                    WITH dependency_counts AS (
+                        SELECT
+                            ref_column_model_id AS model_id,
+                            COUNT(DISTINCT source_models_id) AS dependencies_count
+                        FROM column_lineage
+                        WHERE ref_column_model_id != source_models_id
+                        GROUP BY ref_column_model_id
+                    ),
+                    dependent_counts AS (
+                        SELECT
+                            source_models_id AS model_id,
+                            COUNT(DISTINCT ref_column_model_id) AS dependents_count
+                        FROM column_lineage
+                        WHERE ref_column_model_id != source_models_id
+                        GROUP BY source_models_id
+                    )
+                    UPDATE models AS m
+                    SET
+                        direct_dependencies_count = IFNULL(dc.dependencies_count, 0),
+                        direct_dependents_count = IFNULL(dt.dependents_count, 0)
+                    FROM models AS targets
+                    LEFT JOIN dependency_counts AS dc
+                        ON dc.model_id = targets.id
+                    LEFT JOIN dependent_counts AS dt
+                        ON dt.model_id = targets.id
+                    WHERE m.id = targets.id
+                    """
+                )
+        else:
             placeholders = ",".join(["?"] * len(model_ids))
             params = tuple(model_ids)
             with self.connection:
@@ -334,16 +366,26 @@ class ProjectDB:
                     params + params + params,
                 )
 
-    def get_queries_snapshot_for_models(self, model_ids: list[int]) -> dict[str, QuerySnapshot]:
-        placeholders = ",".join(["?"] * len(model_ids))
-        cursor = self.connection.execute(
-            f"""
-            SELECT id, model_id, name, qualified_name, line_start, line_end, snapshot_hash
-            FROM queries
-            WHERE model_id IN ({placeholders})
-            """,  # noqa: S608
-            tuple(model_ids),
-        )
+    def get_queries_snapshot_for_models(
+        self, model_ids: list[int] | None
+    ) -> dict[str, QuerySnapshot]:
+        if model_ids is None:
+            cursor = self.connection.execute(
+                """
+                SELECT id, model_id, name, qualified_name, line_start, line_end, snapshot_hash
+                FROM queries
+                """
+            )
+        else:
+            placeholders = ",".join(["?"] * len(model_ids))
+            cursor = self.connection.execute(
+                f"""
+                SELECT id, model_id, name, qualified_name, line_start, line_end, snapshot_hash
+                FROM queries
+                WHERE model_id IN ({placeholders})
+                """,  # noqa: S608
+                tuple(model_ids),
+            )
         return {f"{row['model_id']}:{row['name']}": self._query_snapshot(row) for row in cursor}
 
     def delete_queries(self, queries: dict[str, QuerySnapshot]) -> None:
@@ -355,16 +397,23 @@ class ProjectDB:
         query = f"DELETE FROM queries WHERE model_id IN ({placeholders})"  # noqa: S608
         self.exec_tran(query, tuple(model_ids))
 
-    def get_columns_snapshot_for_models(self, model_ids: list[int]) -> dict[str, ColumnSnapshot]:
-        placeholders = ",".join(["?"] * len(model_ids))
-        cursor = self.connection.execute(
-            f"""
-            SELECT id, model_id, qualified_name, snapshot_hash
-            FROM columns
-            WHERE model_id IN ({placeholders})
-            """,  # noqa: S608
-            tuple(model_ids),
-        )
+    def get_columns_snapshot_for_models(
+        self, model_ids: list[int] | None
+    ) -> dict[str, ColumnSnapshot]:
+        if model_ids is None:
+            cursor = self.connection.execute(
+                "SELECT id, model_id, qualified_name, snapshot_hash FROM columns"
+            )
+        else:
+            placeholders = ",".join(["?"] * len(model_ids))
+            cursor = self.connection.execute(
+                f"""
+                SELECT id, model_id, qualified_name, snapshot_hash
+                FROM columns
+                WHERE model_id IN ({placeholders})
+                """,  # noqa: S608
+                tuple(model_ids),
+            )
         return {str(row["qualified_name"]): self._column_snapshot(row) for row in cursor}
 
     def get_columns_id_index(self) -> dict[str, ColumnSnapshot]:
@@ -600,16 +649,19 @@ class ProjectDB:
         query = f"DELETE FROM column_lineage WHERE ref_column_model_id IN ({placeholders})"  # noqa: S608
         self.exec_tran(query, tuple(model_ids))
 
-    def get_tests_snapshot_for_files(self, file_ids: list[int]) -> dict[str, TestSnapshot]:
-        placeholders = ",".join(["?"] * len(file_ids))
-        cursor = self.connection.execute(
-            f"""
-            SELECT id, file_id, name, snapshot_hash
-            FROM tests
-            WHERE file_id IN ({placeholders})
-            """,  # noqa: S608
-            tuple(file_ids),
-        )
+    def get_tests_snapshot_for_files(self, file_ids: list[int] | None) -> dict[str, TestSnapshot]:
+        if file_ids is None:
+            cursor = self.connection.execute("SELECT id, file_id, name, snapshot_hash FROM tests")
+        else:
+            placeholders = ",".join(["?"] * len(file_ids))
+            cursor = self.connection.execute(
+                f"""
+                SELECT id, file_id, name, snapshot_hash
+                FROM tests
+                WHERE file_id IN ({placeholders})
+                """,  # noqa: S608
+                tuple(file_ids),
+            )
         return {f"{row['file_id']}:{row['name']}": self._test_snapshot(row) for row in cursor}
 
     def delete_tests(self, tests: dict[str, TestSnapshot]) -> None:
@@ -617,17 +669,20 @@ class ProjectDB:
         self.delete_ids("tests", test_ids)
 
     def get_test_references_snapshot_for_tests(
-        self, test_ids: list[int]
+        self, test_ids: list[int] | None
     ) -> dict[str, TestReferenceSnapshot]:
-        placeholders = ",".join(["?"] * len(test_ids))
-        cursor = self.connection.execute(
-            f"""
-            SELECT test_id, column_id
-            FROM test_references
-            WHERE test_id IN ({placeholders})
-            """,  # noqa: S608
-            tuple(test_ids),
-        )
+        if test_ids is None:
+            cursor = self.connection.execute("SELECT test_id, column_id FROM test_references")
+        else:
+            placeholders = ",".join(["?"] * len(test_ids))
+            cursor = self.connection.execute(
+                f"""
+                SELECT test_id, column_id
+                FROM test_references
+                WHERE test_id IN ({placeholders})
+                """,  # noqa: S608
+                tuple(test_ids),
+            )
         return {
             f"{row['test_id']}:{row['column_id']}": self._test_reference_snapshot(row)
             for row in cursor

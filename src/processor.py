@@ -256,11 +256,15 @@ class ProjectProcessor:
             not row["seen"] for row in self.directories_snapshot.values()
         )
         touched = self.changed_paths | deleted_paths
-        test_file_ids = [
-            self.files_snapshot[path]["id"]
-            for path in touched
-            if file_path_is_test(path) and path in self.files_snapshot
-        ]
+        test_file_ids = (
+            None
+            if full
+            else [
+                self.files_snapshot[path]["id"]
+                for path in touched
+                if file_path_is_test(path) and path in self.files_snapshot
+            ]
+        )
         self.db.delete_files(self.files_snapshot)
         self.db.delete_directories(self.directories_snapshot)
         self.files_snapshot = {
@@ -303,8 +307,9 @@ class ProjectProcessor:
             models_indexed = self.parser.sync(
                 self.files_snapshot,
                 show_progress=full,
+                full=full,
                 sync_tests=sync_tests,
-                test_file_ids=None if full else test_file_ids,
+                test_file_ids=test_file_ids,
                 sync_macros=sync_macros,
                 sync_audits=sync_audits,
                 sync_signals=sync_signals,

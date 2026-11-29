@@ -59,7 +59,6 @@ from src.parse.sqlmesh_utils import (
     install_parse_only_engine_support,
 )
 from src.parse.test_utils import fixture_column_names, test_line_span
-from src.processor_utils import file_path_is_test
 from src.utils import snapshot_hash
 
 FLUSH_BATCH_SIZE = 1000
@@ -127,6 +126,7 @@ class SQLMeshParser:
         files_snapshot: dict[str, FileSnapshot],
         *,
         show_progress: bool = False,
+        full: bool = False,
         sync_tests: bool = True,
         test_file_ids: list[int] | None = None,
         sync_macros: bool = True,
@@ -137,82 +137,191 @@ class SQLMeshParser:
         projects_snapshot = self.db.get_projects_snapshot()
         gateways_snapshot = self.db.get_project_gateways_snapshot()
         self._sync_projects(projects_snapshot, gateways_snapshot)
+        macros_snapshot, known_macros = self._prepare_macros(files_snapshot, sync_macros)
+        audits_snapshot, known_audits = self._prepare_audits(files_snapshot, sync_audits)
+        signals_snapshot, known_signals = self._prepare_signals(files_snapshot, sync_signals)
+        materializations_snapshot, known_materializations = self._prepare_materializations(
+            files_snapshot, sync_materializations
+        )
+        models_snapshot, extracted_models = self._sync_models(files_snapshot)
+        extracted_ids = [
+            models_snapshot[model_qualified_name(model)]["id"] for model in extracted_models
+        ]
+        deleted_ids = [row["id"] for row in models_snapshot.values() if not row["seen"]]
+        link_model_ids = [*extracted_ids, *deleted_ids]
+        doc_model_names = [
+            *[model_qualified_name(model) for model in extracted_models],
+            *[name for name, row in models_snapshot.items() if not row["seen"]],
+        ]
+        if doc_model_names:
+            self.db.delete_search_docs_for_models(doc_model_names)
+        queries_snapshot, columns_snapshot, columns_index = self._load_query_column_state(
+            full=full,
+            extracted_ids=extracted_ids,
+            sync_tests=sync_tests,
+        )
+        bundles, lineage_refs = self._sync_extract_bodies(
+            extracted_models,
+            files_snapshot,
+            models_snapshot,
+            queries_snapshot,
+            columns_snapshot,
+            columns_index,
+            show_progress=show_progress,
+        )
+        self._rewrite_model_links(
+            extracted_models,
+            models_snapshot,
+            bundles,
+            link_model_ids,
+            known_macros,
+            known_audits,
+            known_signals,
+            known_materializations,
+            macros_snapshot,
+            audits_snapshot,
+            signals_snapshot,
+            materializations_snapshot,
+            sync_macros=sync_macros,
+            sync_audits=sync_audits,
+            sync_signals=sync_signals,
+            sync_materializations=sync_materializations,
+        )
+        if sync_tests:
+            self._sync_test_rows(
+                files_snapshot,
+                models_snapshot,
+                columns_index,
+                test_file_ids,
+            )
+        relation_count_ids = self._rewrite_column_lineage(
+            extracted_models,
+            models_snapshot,
+            columns_index,
+            lineage_refs,
+            extracted_ids,
+            link_model_ids,
+            full=full,
+        )
+        self._finalize_sync(
+            projects_snapshot,
+            gateways_snapshot,
+            models_snapshot,
+            queries_snapshot,
+            columns_snapshot,
+            deleted_ids,
+            extracted_ids,
+            relation_count_ids,
+            full=full,
+        )
+        return len(extracted_models)
 
+    def _prepare_macros(
+        self, files_snapshot: dict[str, FileSnapshot], sync_macros: bool
+    ) -> tuple[dict[str, MacroSnapshot], set[str]]:
         macros_snapshot: dict[str, MacroSnapshot] = {}
-        known_macros: set[str]
         if sync_macros:
             macros_snapshot = self.db.get_macros_snapshot()
             self._sync_macros(files_snapshot, macros_snapshot)
             known_macros = set(macros_snapshot)
         else:
             known_macros = self.db.list_macro_names()
+        return macros_snapshot, known_macros
 
+    def _prepare_audits(
+        self, files_snapshot: dict[str, FileSnapshot], sync_audits: bool
+    ) -> tuple[dict[str, AuditSnapshot], set[str]]:
         audits_snapshot: dict[str, AuditSnapshot] = {}
-        known_audits: set[str]
         if sync_audits:
             audits_snapshot = self.db.get_audits_snapshot()
             self._sync_audits(files_snapshot, audits_snapshot)
             known_audits = set(audits_snapshot)
         else:
             known_audits = self.db.list_audit_names()
+        return audits_snapshot, known_audits
 
+    def _prepare_signals(
+        self, files_snapshot: dict[str, FileSnapshot], sync_signals: bool
+    ) -> tuple[dict[str, SignalSnapshot], set[str]]:
         signals_snapshot: dict[str, SignalSnapshot] = {}
-        known_signals: set[str]
         if sync_signals:
             signals_snapshot = self.db.get_signals_snapshot()
             self._sync_signals(files_snapshot, signals_snapshot)
             known_signals = set(signals_snapshot)
         else:
             known_signals = self.db.list_signal_names()
+        return signals_snapshot, known_signals
 
+    def _prepare_materializations(
+        self, files_snapshot: dict[str, FileSnapshot], sync_materializations: bool
+    ) -> tuple[dict[str, MaterializationSnapshot], set[str]]:
         materializations_snapshot: dict[str, MaterializationSnapshot] = {}
-        known_materializations: set[str]
         if sync_materializations:
             materializations_snapshot = self.db.get_materializations_snapshot()
             self._sync_materializations(files_snapshot, materializations_snapshot)
             known_materializations = set(materializations_snapshot)
         else:
             known_materializations = self.db.list_materialization_names()
+        return materializations_snapshot, known_materializations
 
+    def _sync_models(
+        self, files_snapshot: dict[str, FileSnapshot]
+    ) -> tuple[dict[str, ModelSnapshot], list[Model]]:
         models_snapshot = self.db.get_models_snapshot()
-        extract_models: list[Model] = []
+        extracted_models: list[Model] = []
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
             if need_extract:
-                extract_models.append(model)
+                extracted_models.append(model)
+        return models_snapshot, extracted_models
 
-        extract_ids = [
-            models_snapshot[model_qualified_name(model)]["id"] for model in extract_models
-        ]
-        deleted_ids = [row["id"] for row in models_snapshot.values() if not row["seen"]]
-        link_model_ids = [*extract_ids, *deleted_ids]
-        extract_names = [model_qualified_name(model) for model in extract_models]
-        deleted_names = [name for name, row in models_snapshot.items() if not row["seen"]]
-        doc_model_names = [*extract_names, *deleted_names]
-        if doc_model_names:
-            self.db.delete_search_docs_for_models(doc_model_names)
-
+    def _load_query_column_state(
+        self,
+        *,
+        full: bool,
+        extracted_ids: list[int],
+        sync_tests: bool,
+    ) -> tuple[dict[str, QuerySnapshot], dict[str, ColumnSnapshot], dict[str, ColumnSnapshot]]:
         queries_snapshot: dict[str, QuerySnapshot] = {}
         columns_snapshot: dict[str, ColumnSnapshot] = {}
         columns_index: dict[str, ColumnSnapshot] = {}
-        if extract_ids:
-            queries_snapshot = self.db.get_queries_snapshot_for_models(extract_ids)
+        if full:
+            queries_snapshot = self.db.get_queries_snapshot_for_models(None)
             for prior_query in queries_snapshot.values():
                 self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
-            columns_snapshot = self.db.get_columns_snapshot_for_models(extract_ids)
+            columns_snapshot = self.db.get_columns_snapshot_for_models(None)
+            columns_index = self.db.get_columns_id_index()
+        elif extracted_ids:
+            queries_snapshot = self.db.get_queries_snapshot_for_models(extracted_ids)
+            for prior_query in queries_snapshot.values():
+                self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
+            columns_snapshot = self.db.get_columns_snapshot_for_models(extracted_ids)
             columns_index = self.db.get_columns_id_index()
         elif sync_tests:
             columns_index = self.db.get_columns_id_index()
+        return queries_snapshot, columns_snapshot, columns_index
 
+    def _sync_extract_bodies(
+        self,
+        extracted_models: list[Model],
+        files_snapshot: dict[str, FileSnapshot],
+        models_snapshot: dict[str, ModelSnapshot],
+        queries_snapshot: dict[str, QuerySnapshot],
+        columns_snapshot: dict[str, ColumnSnapshot],
+        columns_index: dict[str, ColumnSnapshot],
+        *,
+        show_progress: bool,
+    ) -> tuple[dict[str, ModelExtractBundle], dict[str, list[ExtractedColumnReference]]]:
         bundles = (
-            self._extract_models(extract_models, show_progress=show_progress)
-            if extract_models
+            self._extract_models(extracted_models, show_progress=show_progress)
+            if extracted_models
             else {}
         )
         lineage_refs: dict[str, list[ExtractedColumnReference]] = {}
-        for model in extract_models:
-            bundle = bundles[model_qualified_name(model)]
-            lineage_refs[model_qualified_name(model)] = bundle.references
+        for model in extracted_models:
+            model_key = model_qualified_name(model)
+            bundle = bundles[model_key]
+            lineage_refs[model_key] = bundle.references
             self._sync_queries(
                 model, files_snapshot, models_snapshot, queries_snapshot, bundle.queries
             )
@@ -228,21 +337,41 @@ class SQLMeshParser:
                 columns_index[qualified_name] = row
             else:
                 columns_index.pop(qualified_name, None)
+        return bundles, lineage_refs
 
+    def _rewrite_model_links(
+        self,
+        extracted_models: list[Model],
+        models_snapshot: dict[str, ModelSnapshot],
+        bundles: dict[str, ModelExtractBundle],
+        link_model_ids: list[int],
+        known_macros: set[str],
+        known_audits: set[str],
+        known_signals: set[str],
+        known_materializations: set[str],
+        macros_snapshot: dict[str, MacroSnapshot],
+        audits_snapshot: dict[str, AuditSnapshot],
+        signals_snapshot: dict[str, SignalSnapshot],
+        materializations_snapshot: dict[str, MaterializationSnapshot],
+        *,
+        sync_macros: bool,
+        sync_audits: bool,
+        sync_signals: bool,
+        sync_materializations: bool,
+    ) -> None:
         if link_model_ids:
             self.db.delete_model_macros_for_models(link_model_ids)
-        for model in extract_models:
+        for model in extracted_models:
             model_key = model_qualified_name(model)
             query_spans = self._model_query_spans(bundles[model_key])
             self._sync_model_macros(model, models_snapshot, known_macros, query_spans)
         if sync_macros:
             self.db.delete_macros(macros_snapshot)
-
         if link_model_ids:
             self.db.delete_model_audits_for_models(link_model_ids)
             self.db.delete_model_signals_for_models(link_model_ids)
             self.db.delete_model_materializations_for_models(link_model_ids)
-        for model in extract_models:
+        for model in extracted_models:
             self._sync_model_audits(model, models_snapshot, known_audits)
             self._sync_model_signals(model, models_snapshot, known_signals)
             self._sync_model_materializations(model, models_snapshot, known_materializations)
@@ -253,37 +382,48 @@ class SQLMeshParser:
         if sync_materializations:
             self.db.delete_materializations(materializations_snapshot)
 
-        if sync_tests:
-            scoped_test_file_ids = (
-                test_file_ids
-                if test_file_ids is not None
-                else [row["id"] for path, row in files_snapshot.items() if file_path_is_test(path)]
-            )
-            tests_snapshot = (
-                self.db.get_tests_snapshot_for_files(scoped_test_file_ids)
-                if scoped_test_file_ids
-                else {}
-            )
-            scoped_test_ids = [row["id"] for row in tests_snapshot.values()]
-            test_references_snapshot = (
-                self.db.get_test_references_snapshot_for_tests(scoped_test_ids)
-                if scoped_test_ids
-                else {}
-            )
-            self._rescan_tests(
-                files_snapshot,
-                models_snapshot,
-                columns_index,
-                tests_snapshot,
-                test_references_snapshot,
-                file_ids=set(scoped_test_file_ids),
-            )
-            self.db.delete_test_references(test_references_snapshot)
-            self.db.delete_tests(tests_snapshot)
+    def _sync_test_rows(
+        self,
+        files_snapshot: dict[str, FileSnapshot],
+        models_snapshot: dict[str, ModelSnapshot],
+        columns_index: dict[str, ColumnSnapshot],
+        test_file_ids: list[int] | None,
+    ) -> None:
+        tests_snapshot = self.db.get_tests_snapshot_for_files(test_file_ids)
+        scoped_test_ids = (
+            None if test_file_ids is None else [row["id"] for row in tests_snapshot.values()]
+        )
+        test_references_snapshot = (
+            self.db.get_test_references_snapshot_for_tests(scoped_test_ids)
+            if scoped_test_ids is None or scoped_test_ids
+            else {}
+        )
+        self._rescan_tests(
+            files_snapshot,
+            models_snapshot,
+            columns_index,
+            tests_snapshot,
+            test_references_snapshot,
+            file_ids=None if test_file_ids is None else set(test_file_ids),
+        )
+        self.db.delete_test_references(test_references_snapshot)
+        self.db.delete_tests(tests_snapshot)
 
-        relation_count_ids = set(extract_ids)
+    def _rewrite_column_lineage(
+        self,
+        extracted_models: list[Model],
+        models_snapshot: dict[str, ModelSnapshot],
+        columns_index: dict[str, ColumnSnapshot],
+        lineage_refs: dict[str, list[ExtractedColumnReference]],
+        extracted_ids: list[int],
+        link_model_ids: list[int],
+        *,
+        full: bool,
+    ) -> set[int]:
+        relation_count_ids = set(extracted_ids)
         if link_model_ids:
-            relation_count_ids.update(self.db.lineage_neighbor_model_ids(link_model_ids))
+            if not full:
+                relation_count_ids.update(self.db.lineage_neighbor_model_ids(link_model_ids))
             self.db.delete_column_lineage_for_models(link_model_ids)
         column_lineage_snapshot: dict[str, ColumnLineageSnapshot] = {}
         column_name_index = build_column_name_index(columns_index)
@@ -292,7 +432,7 @@ class SQLMeshParser:
             for synced in self.context.models.values()
             if model_qualified_name(synced) in models_snapshot
         }
-        for model in extract_models:
+        for model in extracted_models:
             self._sync_column_lineage(
                 model,
                 models_snapshot,
@@ -302,22 +442,38 @@ class SQLMeshParser:
                 column_name_index,
                 model_name_to_id,
             )
+        return relation_count_ids
 
+    def _finalize_sync(
+        self,
+        projects_snapshot: dict[str, ProjectSnapshot],
+        gateways_snapshot: dict[str, ProjectGatewaySnapshot],
+        models_snapshot: dict[str, ModelSnapshot],
+        queries_snapshot: dict[str, QuerySnapshot],
+        columns_snapshot: dict[str, ColumnSnapshot],
+        deleted_ids: list[int],
+        extracted_ids: list[int],
+        relation_count_ids: set[int],
+        *,
+        full: bool,
+    ) -> None:
         self.db.delete_columns(columns_snapshot)
-        if deleted_ids:
+        if deleted_ids and not full:
             self.db.delete_columns_for_models(deleted_ids)
         self.db.delete_queries(queries_snapshot)
-        if deleted_ids:
+        if deleted_ids and not full:
             self.db.delete_queries_for_models(deleted_ids)
         self.db.delete_models(models_snapshot)
         self.db.delete_project_gateways(gateways_snapshot)
         self.db.delete_projects(projects_snapshot)
         self._flush()
-        if extract_ids:
-            relation_count_ids.update(self.db.lineage_source_model_ids(extract_ids))
-        relation_count_ids.difference_update(deleted_ids)
-        self.db.update_model_relation_counts(list(relation_count_ids))
-        return len(extract_models)
+        if full:
+            self.db.update_model_relation_counts(None)
+        else:
+            if extracted_ids:
+                relation_count_ids.update(self.db.lineage_source_model_ids(extracted_ids))
+            relation_count_ids.difference_update(deleted_ids)
+            self.db.update_model_relation_counts(list(relation_count_ids))
 
     def _sync_macros(
         self,
@@ -1093,7 +1249,7 @@ class SQLMeshParser:
         tests_snapshot: dict[str, TestSnapshot],
         test_references_snapshot: dict[str, TestReferenceSnapshot],
         *,
-        file_ids: set[int],
+        file_ids: set[int] | None,
     ) -> None:
         column_name_index = build_column_name_index(columns_snapshot)
         for metadata in self.context._model_test_metadata:
@@ -1102,7 +1258,7 @@ class SQLMeshParser:
             if relative not in files_snapshot:
                 continue
             file_id = files_snapshot[relative]["id"]
-            if file_id not in file_ids:
+            if file_ids is not None and file_id not in file_ids:
                 continue
             model = self.context.get_model(metadata.model_name)
             if model is None or model_qualified_name(model) not in models_snapshot:

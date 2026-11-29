@@ -378,6 +378,55 @@ def test_incremental_model_edit_refreshes_upstream_relation_counts(
         db.close()
 
 
+def test_full_sync_uses_unscoped_reads_with_scoped_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    query_scopes: list[list[int] | None] = []
+    relation_scopes: list[list[int] | None] = []
+    lineage_deletes: list[list[int]] = []
+    doc_deletes: list[list[str]] = []
+    real_queries = ProjectDB.get_queries_snapshot_for_models
+    real_relations = ProjectDB.update_model_relation_counts
+    real_lineage_delete = ProjectDB.delete_column_lineage_for_models
+    real_doc_delete = ProjectDB.delete_search_docs_for_models
+
+    def tracking_queries(self: ProjectDB, model_ids: list[int] | None) -> object:
+        query_scopes.append(model_ids)
+        return real_queries(self, model_ids)
+
+    def tracking_relations(self: ProjectDB, model_ids: list[int] | None) -> None:
+        relation_scopes.append(model_ids)
+        real_relations(self, model_ids)
+
+    def tracking_lineage_delete(self: ProjectDB, model_ids: list[int]) -> None:
+        lineage_deletes.append(list(model_ids))
+        real_lineage_delete(self, model_ids)
+
+    def tracking_doc_delete(self: ProjectDB, model_names: list[str]) -> None:
+        doc_deletes.append(list(model_names))
+        real_doc_delete(self, model_names)
+
+    monkeypatch.setattr(ProjectDB, "get_queries_snapshot_for_models", tracking_queries)
+    monkeypatch.setattr(ProjectDB, "update_model_relation_counts", tracking_relations)
+    monkeypatch.setattr(ProjectDB, "delete_column_lineage_for_models", tracking_lineage_delete)
+    monkeypatch.setattr(ProjectDB, "delete_search_docs_for_models", tracking_doc_delete)
+    try:
+        processor.process(full=True)
+    finally:
+        processor.close()
+        db.close()
+    assert None in query_scopes
+    assert None in relation_scopes
+    assert lineage_deletes
+    assert all(isinstance(ids, list) and ids for ids in lineage_deletes)
+    assert doc_deletes
+    assert all(isinstance(names, list) and names for names in doc_deletes)
+
+
 def test_incremental_model_edit_scopes_queries_and_wipes_search_docs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
