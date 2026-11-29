@@ -104,13 +104,6 @@ class MacroSnapshot(TypedDict):
     seen: bool
 
 
-class ModelMacroSnapshot(TypedDict):
-    macro_name: str
-    model_id: int
-    query_id: int
-    seen: bool
-
-
 class AuditSnapshot(TypedDict):
     id: int
     snapshot_hash: str
@@ -163,13 +156,6 @@ class TestSnapshot(TypedDict):
 class TestReferenceSnapshot(TypedDict):
     test_id: int
     column_id: int
-    seen: bool
-
-
-class SearchDocSnapshot(TypedDict):
-    id: int
-    model_name: str
-    snapshot_hash: str
     seen: bool
 
 
@@ -366,18 +352,26 @@ class ProjectDB:
                     params + params + params,
                 )
 
-    def get_queries_snapshot(self) -> dict[str, QuerySnapshot]:
+    def get_queries_snapshot_for_models(self, model_ids: list[int]) -> dict[str, QuerySnapshot]:
+        placeholders = ",".join(["?"] * len(model_ids))
         cursor = self.connection.execute(
-            """
+            f"""
             SELECT id, model_id, name, qualified_name, line_start, line_end, snapshot_hash
             FROM queries
-            """
+            WHERE model_id IN ({placeholders})
+            """,  # noqa: S608
+            tuple(model_ids),
         )
         return {f"{row['model_id']}:{row['name']}": self._query_snapshot(row) for row in cursor}
 
     def delete_queries(self, queries: dict[str, QuerySnapshot]) -> None:
         query_ids = [row["id"] for row in queries.values() if not row["seen"]]
         self.delete_ids("queries", query_ids)
+
+    def delete_queries_for_models(self, model_ids: list[int]) -> None:
+        placeholders = ",".join(["?"] * len(model_ids))
+        query = f"DELETE FROM queries WHERE model_id IN ({placeholders})"  # noqa: S608
+        self.exec_tran(query, tuple(model_ids))
 
     def get_columns_snapshot(self) -> dict[str, ColumnSnapshot]:
         cursor = self.connection.execute(
@@ -389,23 +383,21 @@ class ProjectDB:
         column_ids = [row["id"] for row in columns.values() if not row["seen"]]
         self.delete_ids("columns", column_ids)
 
-    def get_search_docs_snapshot(self) -> dict[str, SearchDocSnapshot]:
-        cursor = self.connection.execute("SELECT id, model_name, snapshot_hash FROM search_docs")
-        return {str(row["id"]): self._search_doc_snapshot(row) for row in cursor}
-
-    def delete_search_docs(self, search_docs: dict[str, SearchDocSnapshot]) -> None:
-        doc_ids = [row["id"] for row in search_docs.values() if not row["seen"]]
-        if not doc_ids:
-            return
-        placeholders = ",".join(["?"] * len(doc_ids))
+    def delete_search_docs_for_models(self, model_names: list[str]) -> None:
+        placeholders = ",".join(["?"] * len(model_names))
         with self.connection:
             self.connection.execute(
-                f"DELETE FROM search_fts WHERE rowid IN ({placeholders})",  # noqa: S608
-                doc_ids,
+                f"""
+                DELETE FROM search_fts
+                WHERE rowid IN (
+                    SELECT id FROM search_docs WHERE model_name IN ({placeholders})
+                )
+                """,  # noqa: S608
+                tuple(model_names),
             )
             self.connection.execute(
-                f"DELETE FROM search_docs WHERE id IN ({placeholders})",  # noqa: S608
-                doc_ids,
+                f"DELETE FROM search_docs WHERE model_name IN ({placeholders})",  # noqa: S608
+                tuple(model_names),
             )
 
     def get_macros_snapshot(self) -> dict[str, MacroSnapshot]:
@@ -415,15 +407,6 @@ class ProjectDB:
     def delete_macros(self, macros: dict[str, MacroSnapshot]) -> None:
         macro_ids = [row["id"] for row in macros.values() if not row["seen"]]
         self.delete_ids("macros", macro_ids)
-
-    def get_model_macros_snapshot(self) -> dict[str, ModelMacroSnapshot]:
-        cursor = self.connection.execute("SELECT macro_name, model_id, query_id FROM model_macros")
-        return {
-            f"{row['macro_name']}:{row['model_id']}:{row['query_id']}": self._model_macro_snapshot(
-                row
-            )
-            for row in cursor
-        }
 
     def model_paths_for_macro_files(self, relative_paths: list[str]) -> list[str]:
         paths: list[str] = []
@@ -515,21 +498,6 @@ class ProjectDB:
                 )
                 paths = [str(row["path"]) for row in rows]
         return paths
-
-    def delete_model_macros(self, model_macros: dict[str, ModelMacroSnapshot]) -> None:
-        rows = [
-            (row["macro_name"], row["model_id"], row["query_id"])
-            for row in model_macros.values()
-            if not row["seen"]
-        ]
-        with self.connection:
-            self.connection.executemany(
-                """
-                DELETE FROM model_macros
-                WHERE macro_name = ? AND model_id = ? AND query_id = ?
-                """,
-                rows,
-            )
 
     def list_macro_names(self) -> set[str]:
         cursor = self.connection.execute("SELECT name FROM macros")
@@ -646,6 +614,37 @@ class ProjectDB:
                 rows,
             )
 
+    def lineage_neighbor_model_ids(self, model_ids: list[int]) -> list[int]:
+        placeholders = ",".join(["?"] * len(model_ids))
+        rows = self.fetch(
+            f"""
+            SELECT DISTINCT source_models_id AS id
+            FROM column_lineage
+            WHERE ref_column_model_id IN ({placeholders})
+                AND ref_column_model_id != source_models_id
+            UNION
+            SELECT DISTINCT ref_column_model_id AS id
+            FROM column_lineage
+            WHERE source_models_id IN ({placeholders})
+                AND ref_column_model_id != source_models_id
+            """,  # noqa: S608
+            tuple(model_ids) + tuple(model_ids),
+        )
+        return [int(row["id"]) for row in rows]
+
+    def lineage_source_model_ids(self, model_ids: list[int]) -> list[int]:
+        placeholders = ",".join(["?"] * len(model_ids))
+        rows = self.fetch(
+            f"""
+            SELECT DISTINCT source_models_id AS id
+            FROM column_lineage
+            WHERE ref_column_model_id IN ({placeholders})
+                AND ref_column_model_id != source_models_id
+            """,  # noqa: S608
+            tuple(model_ids),
+        )
+        return [int(row["id"]) for row in rows]
+
     def delete_column_lineage_for_models(self, model_ids: list[int]) -> None:
         placeholders = ",".join(["?"] * len(model_ids))
         query = f"DELETE FROM column_lineage WHERE ref_column_model_id IN ({placeholders})"  # noqa: S608
@@ -753,14 +752,6 @@ class ProjectDB:
             "seen": False,
         }
 
-    def _model_macro_snapshot(self, row: sqlite3.Row) -> ModelMacroSnapshot:
-        return {
-            "macro_name": str(row["macro_name"]),
-            "model_id": int(row["model_id"]),
-            "query_id": int(row["query_id"]),
-            "seen": False,
-        }
-
     def _audit_snapshot(self, row: sqlite3.Row) -> AuditSnapshot:
         return {
             "id": int(row["id"]),
@@ -814,14 +805,6 @@ class ProjectDB:
         return {
             "test_id": int(row["test_id"]),
             "column_id": int(row["column_id"]),
-            "seen": False,
-        }
-
-    def _search_doc_snapshot(self, row: sqlite3.Row) -> SearchDocSnapshot:
-        return {
-            "id": int(row["id"]),
-            "model_name": str(row["model_name"]),
-            "snapshot_hash": str(row["snapshot_hash"]),
             "seen": False,
         }
 

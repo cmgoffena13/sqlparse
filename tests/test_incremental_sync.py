@@ -13,6 +13,7 @@ from src.processor import ProjectProcessor
 from tests.conftest import FIXTURE_PROJECT, memory_fqn
 
 CUSTOMERS_FQN = memory_fqn("sushi.customers")
+ORDERS_FQN = memory_fqn("sushi.orders")
 
 
 def _mutate_customers_query(customers: Path) -> None:
@@ -162,14 +163,20 @@ def test_incremental_macro_edit_still_loads_macros_snapshot(
     processor = ProjectProcessor(db, root)
     try:
         processor.process(full=True)
-        calls = {"macros": 0}
+        calls = {"macros": 0, "delete_for_models": 0}
         real_macros = ProjectDB.get_macros_snapshot
+        real_delete = ProjectDB.delete_model_macros_for_models
 
         def tracking_macros(self: ProjectDB) -> object:
             calls["macros"] += 1
             return real_macros(self)
 
+        def tracking_delete(self: ProjectDB, model_ids: list[int]) -> None:
+            calls["delete_for_models"] += 1
+            real_delete(self, model_ids)
+
         monkeypatch.setattr(ProjectDB, "get_macros_snapshot", tracking_macros)
+        monkeypatch.setattr(ProjectDB, "delete_model_macros_for_models", tracking_delete)
         macro = root / "macros" / "cents_to_dollars.sql"
         macro.write_text(
             macro.read_text(encoding="utf-8").replace("/ 100", "/ 100.0", 1),
@@ -177,7 +184,96 @@ def test_incremental_macro_edit_still_loads_macros_snapshot(
         )
         time.sleep(0.01)
         processor.process()
-        assert calls["macros"] == 1
+        assert calls == {"macros": 1, "delete_for_models": 1}
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_model_edit_refreshes_upstream_relation_counts(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        expected = db.connection.execute(
+            "SELECT direct_dependents_count FROM models WHERE qualified_name = ?",
+            (ORDERS_FQN,),
+        ).fetchone()["direct_dependents_count"]
+        db.connection.execute(
+            "UPDATE models SET direct_dependents_count = 999 WHERE qualified_name = ?",
+            (ORDERS_FQN,),
+        )
+        db.connection.commit()
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert processor.files_indexed == 1
+        assert (
+            db.connection.execute(
+                "SELECT direct_dependents_count FROM models WHERE qualified_name = ?",
+                (ORDERS_FQN,),
+            ).fetchone()["direct_dependents_count"]
+            == expected
+        )
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_model_edit_scopes_queries_and_wipes_search_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        customers_id = db.connection.execute(
+            "SELECT id FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        ).fetchone()["id"]
+        query_loads: list[list[int]] = []
+        doc_deletes: list[list[str]] = []
+        real_queries_for_models = ProjectDB.get_queries_snapshot_for_models
+        real_delete_docs = ProjectDB.delete_search_docs_for_models
+
+        def tracking_queries(self: ProjectDB, model_ids: list[int]) -> object:
+            query_loads.append(list(model_ids))
+            return real_queries_for_models(self, model_ids)
+
+        def tracking_delete_docs(self: ProjectDB, model_names: list[str]) -> None:
+            doc_deletes.append(list(model_names))
+            real_delete_docs(self, model_names)
+
+        monkeypatch.setattr(ProjectDB, "get_queries_snapshot_for_models", tracking_queries)
+        monkeypatch.setattr(ProjectDB, "delete_search_docs_for_models", tracking_delete_docs)
+        customers = root / "models" / "customers.sql"
+        _mutate_customers_query(customers)
+        time.sleep(0.01)
+        processor.process()
+        assert processor.files_indexed == 1
+        assert query_loads == [[customers_id]]
+        assert doc_deletes == [[CUSTOMERS_FQN]]
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM queries WHERE model_id = ?",
+                (customers_id,),
+            ).fetchone()["n"]
+            > 0
+        )
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM search_docs WHERE model_name = ?",
+                (CUSTOMERS_FQN,),
+            ).fetchone()["n"]
+            > 0
+        )
     finally:
         processor.close()
         db.close()

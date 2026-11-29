@@ -36,7 +36,7 @@ def test_get_queries_snapshot_includes_line_spans(tmp_path: Path) -> None:
             ) VALUES (1, 1, 's.m/$', '$', 10, 20, 0, 1, 'qh', 1, 0, 11);
             """
         )
-        snapshot = db.get_queries_snapshot()
+        snapshot = db.get_queries_snapshot_for_models([1])
     finally:
         db.close()
     assert snapshot["1:$"]["name"] == "$"
@@ -44,7 +44,7 @@ def test_get_queries_snapshot_includes_line_spans(tmp_path: Path) -> None:
     assert snapshot["1:$"]["line_end"] == 20
 
 
-def test_bulk_insert_upserts_search_docs_snapshot_and_fts(tmp_path: Path) -> None:
+def test_bulk_insert_upserts_search_docs_and_delete_for_models(tmp_path: Path) -> None:
     db = ProjectDB(tmp_path)
     try:
         batches = {table: [] for table in BATCH_TABLES}
@@ -66,7 +66,9 @@ def test_bulk_insert_upserts_search_docs_snapshot_and_fts(tmp_path: Path) -> Non
         fts = db.fetch(
             "SELECT rowid, model_name, query_name, column_name FROM search_fts ORDER BY rowid"
         )
-        snapshot = db.get_search_docs_snapshot()
+        db.delete_search_docs_for_models(["sushi.customers"])
+        remaining = db.fetch("SELECT id FROM search_docs")
+        remaining_fts = db.fetch("SELECT rowid FROM search_fts")
     finally:
         db.close()
     assert len(docs) == 1
@@ -77,9 +79,8 @@ def test_bulk_insert_upserts_search_docs_snapshot_and_fts(tmp_path: Path) -> Non
     assert docs[0]["snapshot_hash"] == "abc"
     assert len(fts) == 1
     assert int(fts[0]["rowid"]) == 7
-    assert snapshot["7"]["id"] == 7
-    assert snapshot["7"]["snapshot_hash"] == "abc"
-    assert snapshot["7"]["seen"] is False
+    assert remaining == []
+    assert remaining_fts == []
 
 
 def test_model_paths_for_model_dependents_walks_transitive_edges(tmp_path: Path) -> None:

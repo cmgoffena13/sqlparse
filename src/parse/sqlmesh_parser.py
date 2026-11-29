@@ -16,7 +16,6 @@ from src.db import (
     MacroSnapshot,
     MaterializationSnapshot,
     ModelAuditSnapshot,
-    ModelMacroSnapshot,
     ModelMaterializationSnapshot,
     ModelSignalSnapshot,
     ModelSnapshot,
@@ -24,7 +23,6 @@ from src.db import (
     ProjectGatewaySnapshot,
     ProjectSnapshot,
     QuerySnapshot,
-    SearchDocSnapshot,
     SignalSnapshot,
     TestReferenceSnapshot,
     TestSnapshot,
@@ -141,13 +139,11 @@ class SQLMeshParser:
         self._sync_projects(projects_snapshot, gateways_snapshot)
 
         macros_snapshot: dict[str, MacroSnapshot] = {}
-        model_macros_snapshot: dict[str, ModelMacroSnapshot] = {}
         known_macros: set[str]
         if sync_macros:
             macros_snapshot = self.db.get_macros_snapshot()
             self._sync_macros(files_snapshot, macros_snapshot)
             known_macros = set(macros_snapshot)
-            model_macros_snapshot = self.db.get_model_macros_snapshot()
         else:
             known_macros = self.db.list_macro_names()
 
@@ -179,23 +175,10 @@ class SQLMeshParser:
         models_snapshot = self.db.get_models_snapshot()
         model_materializations_snapshot = self.db.get_model_materializations_snapshot()
         columns_snapshot = self.db.get_columns_snapshot()
-        search_docs_snapshot = self.db.get_search_docs_snapshot()
-        queries_snapshot = self.db.get_queries_snapshot()
-        queries_by_model: dict[int, list[QuerySnapshot]] = {}
         columns_by_model: dict[int, list[ColumnSnapshot]] = {}
-        docs_by_model: dict[str, list[SearchDocSnapshot]] = {}
-        for prior_query in queries_snapshot.values():
-            self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
-            queries_by_model.setdefault(prior_query["model_id"], []).append(prior_query)
         for prior_column in columns_snapshot.values():
             columns_by_model.setdefault(prior_column["model_id"], []).append(prior_column)
-        for prior_doc in search_docs_snapshot.values():
-            docs_by_model.setdefault(prior_doc["model_name"], []).append(prior_doc)
-        model_macros_by_model: dict[int, list[ModelMacroSnapshot]] = {}
-        for prior_macro in model_macros_snapshot.values():
-            model_macros_by_model.setdefault(prior_macro["model_id"], []).append(prior_macro)
         extract_models: list[Model] = []
-        extract_names: set[str] = set()
         for model in self.context.models.values():
             need_extract = self._sync_model(model, files_snapshot, models_snapshot)
             if sync_audits:
@@ -212,15 +195,27 @@ class SQLMeshParser:
             )
             if need_extract:
                 extract_models.append(model)
-                extract_names.add(model_qualified_name(model))
             else:
                 model_key = model_qualified_name(model)
                 model_id = models_snapshot[model_key]["id"]
-                self._retain_model_extracts(
-                    queries_by_model.get(model_id, []),
-                    columns_by_model.get(model_id, []),
-                    docs_by_model.get(model_key, []),
-                )
+                self._retain_model_columns(columns_by_model.get(model_id, []))
+
+        extract_ids = [
+            models_snapshot[model_qualified_name(model)]["id"] for model in extract_models
+        ]
+        deleted_ids = [row["id"] for row in models_snapshot.values() if not row["seen"]]
+        link_model_ids = [*extract_ids, *deleted_ids]
+        extract_names = [model_qualified_name(model) for model in extract_models]
+        deleted_names = [name for name, row in models_snapshot.items() if not row["seen"]]
+        doc_model_names = [*extract_names, *deleted_names]
+        if doc_model_names:
+            self.db.delete_search_docs_for_models(doc_model_names)
+
+        queries_snapshot: dict[str, QuerySnapshot] = {}
+        if extract_ids:
+            queries_snapshot = self.db.get_queries_snapshot_for_models(extract_ids)
+            for prior_query in queries_snapshot.values():
+                self._query_ids[prior_query["qualified_name"]] = prior_query["id"]
 
         bundles = (
             self._extract_models(extract_models, show_progress=show_progress)
@@ -239,52 +234,17 @@ class SQLMeshParser:
                 files_snapshot,
                 models_snapshot,
                 columns_snapshot,
-                search_docs_snapshot,
                 bundle.columns,
             )
 
-        link_model_ids = [
-            models_snapshot[model_qualified_name(model)]["id"] for model in extract_models
-        ]
-        link_model_ids.extend(row["id"] for row in models_snapshot.values() if not row["seen"])
-
+        if link_model_ids:
+            self.db.delete_model_macros_for_models(link_model_ids)
+        for model in extract_models:
+            model_key = model_qualified_name(model)
+            query_spans = self._model_query_spans(bundles[model_key])
+            self._sync_model_macros(model, models_snapshot, known_macros, query_spans)
         if sync_macros:
-            for model in self.context.models.values():
-                model_key = model_qualified_name(model)
-                model_id = models_snapshot[model_key]["id"]
-                query_spans = self._model_query_spans(
-                    bundles.get(model_key), queries_by_model.get(model_id, [])
-                )
-                self._sync_model_macros(
-                    model,
-                    models_snapshot,
-                    known_macros,
-                    model_macros_snapshot,
-                    query_spans,
-                    rescan=model_key in extract_names,
-                    retained=model_macros_by_model.get(model_id, []),
-                )
-            self.db.delete_model_macros(model_macros_snapshot)
             self.db.delete_macros(macros_snapshot)
-        else:
-            if link_model_ids:
-                self.db.delete_model_macros_for_models(link_model_ids)
-            rewritten_macros: dict[str, ModelMacroSnapshot] = {}
-            for model in extract_models:
-                model_key = model_qualified_name(model)
-                model_id = models_snapshot[model_key]["id"]
-                query_spans = self._model_query_spans(
-                    bundles.get(model_key), queries_by_model.get(model_id, [])
-                )
-                self._sync_model_macros(
-                    model,
-                    models_snapshot,
-                    known_macros,
-                    rewritten_macros,
-                    query_spans,
-                    rescan=True,
-                    retained=[],
-                )
 
         if sync_audits:
             self.db.delete_model_audits(model_audits_snapshot)
@@ -323,14 +283,10 @@ class SQLMeshParser:
         self.db.delete_test_references(test_references_snapshot)
         self.db.delete_tests(tests_snapshot)
 
-        stale_lineage_model_ids = [
-            models_snapshot[model_qualified_name(model)]["id"] for model in extract_models
-        ]
-        stale_lineage_model_ids.extend(
-            row["id"] for row in models_snapshot.values() if not row["seen"]
-        )
-        if stale_lineage_model_ids:
-            self.db.delete_column_lineage_for_models(stale_lineage_model_ids)
+        relation_count_ids = set(extract_ids)
+        if link_model_ids:
+            relation_count_ids.update(self.db.lineage_neighbor_model_ids(link_model_ids))
+            self.db.delete_column_lineage_for_models(link_model_ids)
         column_lineage_snapshot: dict[str, ColumnLineageSnapshot] = {}
         column_name_index = build_column_name_index(columns_snapshot)
         model_name_to_id = {
@@ -349,16 +305,18 @@ class SQLMeshParser:
                 model_name_to_id,
             )
 
-        self.db.delete_search_docs(search_docs_snapshot)
         self.db.delete_columns(columns_snapshot)
         self.db.delete_queries(queries_snapshot)
+        if deleted_ids:
+            self.db.delete_queries_for_models(deleted_ids)
         self.db.delete_models(models_snapshot)
         self.db.delete_project_gateways(gateways_snapshot)
         self.db.delete_projects(projects_snapshot)
         self._flush()
-        self.db.update_model_relation_counts(
-            [models_snapshot[model_qualified_name(model)]["id"] for model in extract_models]
-        )
+        if extract_ids:
+            relation_count_ids.update(self.db.lineage_source_model_ids(extract_ids))
+        relation_count_ids.difference_update(deleted_ids)
+        self.db.update_model_relation_counts(list(relation_count_ids))
         return len(extract_models)
 
     def _sync_macros(
@@ -718,33 +676,15 @@ class SQLMeshParser:
             }
         return need_extract
 
-    def _retain_model_extracts(
-        self,
-        queries: list[QuerySnapshot],
-        columns: list[ColumnSnapshot],
-        search_docs: list[SearchDocSnapshot],
-    ) -> None:
-        for prior in queries:
-            prior["seen"] = True
+    def _retain_model_columns(self, columns: list[ColumnSnapshot]) -> None:
         for prior in columns:
             prior["seen"] = True
-        for prior in search_docs:
-            prior["seen"] = True
 
-    def _model_query_spans(
-        self,
-        bundle: ModelExtractBundle | None,
-        queries: list[QuerySnapshot],
-    ) -> list[tuple[str, int, int]]:
+    def _model_query_spans(self, bundle: ModelExtractBundle) -> list[tuple[str, int, int]]:
         spans: list[tuple[str, int, int]] = []
-        if bundle is not None:
-            for query in bundle.queries:
-                if query["line_start"] is not None and query["line_end"] is not None:
-                    spans.append((query["name"], query["line_start"], query["line_end"]))
-        else:
-            for query in queries:
-                if query["line_start"] is not None and query["line_end"] is not None:
-                    spans.append((query["name"], query["line_start"], query["line_end"]))
+        for query in bundle.queries:
+            if query["line_start"] is not None and query["line_end"] is not None:
+                spans.append((query["name"], query["line_start"], query["line_end"]))
         return spans
 
     def _sync_model_macros(
@@ -752,54 +692,30 @@ class SQLMeshParser:
         model: Model,
         models_snapshot: dict[str, ModelSnapshot],
         known_macros: set[str],
-        model_macros_snapshot: dict[str, ModelMacroSnapshot],
         query_spans: list[tuple[str, int, int]],
-        *,
-        rescan: bool,
-        retained: list[ModelMacroSnapshot],
     ) -> None:
         model_name = model_qualified_name(model)
         model_id = models_snapshot[model_name]["id"]
-        if not rescan:
-            for prior in retained:
-                prior["seen"] = True
-        else:
-            macro_names = set(model.jinja_macros.root_macros)
-            for name in model.python_env or {}:
-                if name in known_macros:
-                    macro_names.add(name)
-            text = ""
-            path = model._path
-            if path is not None:
-                text = read_model_file(str(path))
-            linked: set[tuple[str, int]] = set()
-            for macro_name in macro_names:
-                for line in macro_call_lines(text, macro_name):
-                    query_name = query_name_for_line(query_spans, line)
-                    if query_name is not None:
-                        query_id = self._query_ids[model_query_name(model_name, query_name)]
-                        linked.add((macro_name, query_id))
-            for macro_name, query_id in linked:
-                key = f"{macro_name}:{model_id}:{query_id}"
-                prior = model_macros_snapshot.get(key)
-                if prior is None:
-                    self._queue(
-                        "model_macros",
-                        {"macro_name": macro_name, "model_id": model_id, "query_id": query_id},
-                    )
-                    model_macros_snapshot[key] = {
-                        "macro_name": macro_name,
-                        "model_id": model_id,
-                        "query_id": query_id,
-                        "seen": True,
-                    }
-                    continue
-                model_macros_snapshot[key] = {
-                    "macro_name": macro_name,
-                    "model_id": model_id,
-                    "query_id": query_id,
-                    "seen": True,
-                }
+        macro_names = set(model.jinja_macros.root_macros)
+        for name in model.python_env or {}:
+            if name in known_macros:
+                macro_names.add(name)
+        text = ""
+        path = model._path
+        if path is not None:
+            text = read_model_file(str(path))
+        linked: set[tuple[str, int]] = set()
+        for macro_name in macro_names:
+            for line in macro_call_lines(text, macro_name):
+                query_name = query_name_for_line(query_spans, line)
+                if query_name is not None:
+                    query_id = self._query_ids[model_query_name(model_name, query_name)]
+                    linked.add((macro_name, query_id))
+        for macro_name, query_id in linked:
+            self._queue(
+                "model_macros",
+                {"macro_name": macro_name, "model_id": model_id, "query_id": query_id},
+            )
 
     def _sync_model_audits(
         self,
@@ -993,7 +909,6 @@ class SQLMeshParser:
         files_snapshot: dict[str, FileSnapshot],
         models_snapshot: dict[str, ModelSnapshot],
         columns_snapshot: dict[str, ColumnSnapshot],
-        search_docs_snapshot: dict[str, SearchDocSnapshot],
         columns: list[ExtractedColumn],
     ) -> None:
         model_id = models_snapshot[model_qualified_name(model)]["id"]
@@ -1102,25 +1017,17 @@ class SQLMeshParser:
             )
             model_kind = model.kind.name
             doc_digest = snapshot_hash([model_name, model_kind, relative, column_name])
-            doc_prior = search_docs_snapshot.get(str(column_id))
-            if doc_prior is None or doc_prior["snapshot_hash"] != doc_digest:
-                self._queue(
-                    "search_docs",
-                    {
-                        "id": column_id,
-                        "model_name": model_name,
-                        "model_kind": model_kind,
-                        "query_name": relative,
-                        "column_name": column_name,
-                        "snapshot_hash": doc_digest,
-                    },
-                )
-            search_docs_snapshot[str(column_id)] = {
-                "id": column_id,
-                "model_name": model_name,
-                "snapshot_hash": doc_digest,
-                "seen": True,
-            }
+            self._queue(
+                "search_docs",
+                {
+                    "id": column_id,
+                    "model_name": model_name,
+                    "model_kind": model_kind,
+                    "query_name": relative,
+                    "column_name": column_name,
+                    "snapshot_hash": doc_digest,
+                },
+            )
 
     def _sync_column_lineage(
         self,
