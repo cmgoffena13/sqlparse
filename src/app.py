@@ -76,7 +76,7 @@ def main() -> int:
         root = _require_indexable_root(profile_args.cwd)
         if root is None:
             return 1
-        return run_profile(root, profile_args.out)
+        return run_profile(root, profile_args.out, incremental=profile_args.incremental)
     args = build_arg_parser()
     if args.info:
         cli_path = Path(sys.argv[0]).resolve()

@@ -31,10 +31,13 @@ def format_profile_report(
     wall_s: float,
     totals: dict[str, float],
     counts: dict[str, int],
+    *,
+    incremental: bool = False,
 ) -> str:
     lines = [
         f"sqlparse profile  version={get_version()}  compiled={is_compiled()}",
         f"Root: {root}",
+        f"Mode: {'incremental' if incremental else 'full'}",
         f"Wall time: {wall_s * 1000:.1f}ms",
         "",
         f"{'phase':<40} {'calls':>7} {'ms':>10} {'%wall':>7}",
@@ -50,7 +53,7 @@ def format_profile_report(
     return "\n".join(lines)
 
 
-def run_profile(root: Path, out: Path | None) -> int:
+def run_profile(root: Path, out: Path | None, *, incremental: bool = False) -> int:
     from sqlmesh.core.context import Context
 
     from src.db import ProjectDB
@@ -271,7 +274,7 @@ def run_profile(root: Path, out: Path | None) -> int:
     try:
         started = time.perf_counter()
         processor = ProjectProcessor(db, root)
-        processor.process(full=True)
+        processor.process(full=not incremental)
         wall_s = time.perf_counter() - started
     finally:
         if processor is not None:
@@ -280,7 +283,7 @@ def run_profile(root: Path, out: Path | None) -> int:
         for target, name, original in restores:
             setattr(target, name, original)
 
-    report = format_profile_report(root, wall_s, totals, counts)
+    report = format_profile_report(root, wall_s, totals, counts, incremental=incremental)
     print(f"\n{report}", end="")
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)

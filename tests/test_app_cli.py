@@ -47,6 +47,7 @@ def test_profile_indexes_and_prints_phase_timings(
     captured = capsys.readouterr()
     assert captured.out.startswith("\n")
     assert "Wall time:" in captured.out
+    assert "Mode: full" in captured.out
     assert "parser.sync" in captured.out
     assert "parser._extract_models" in captured.out
     assert "context_update.update_context" in captured.out
@@ -58,6 +59,59 @@ def test_profile_indexes_and_prints_phase_timings(
     assert "%wall" in captured.out
     assert out_path.is_file()
     assert "parser.sync" in out_path.read_text(encoding="utf-8")
+
+
+def test_profile_incremental_times_process_after_a_file_change(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    import time
+
+    from src.db import ProjectDB
+    from src.processor import ProjectProcessor
+
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+    finally:
+        processor.close()
+        db.close()
+    customers = root / "models" / "customers.sql"
+    text = customers.read_text(encoding="utf-8")
+    marker = "customer_id, -- Customer identifier"
+    replacement = "customer_id AS customer_id, -- Customer identifier"
+    customers.write_text(
+        text.replace(marker, replacement, 1)
+        if replacement not in text
+        else text.replace(replacement, marker, 1),
+        encoding="utf-8",
+    )
+    time.sleep(0.01)
+    out_path = tmp_path / "sqlparse-profile-incremental.txt"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sqlparse",
+            "profile",
+            "--incremental",
+            "--cwd",
+            str(root),
+            "--out",
+            str(out_path),
+        ],
+    )
+    assert main() == 0
+    captured = capsys.readouterr()
+    assert "Mode: incremental" in captured.out
+    assert "parser.sync" in captured.out
+    assert "db.recreate_schema" not in captured.out
+    assert out_path.is_file()
+    assert "Mode: incremental" in out_path.read_text(encoding="utf-8")
 
 
 def test_version_flag_prints_and_exits_zero(

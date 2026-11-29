@@ -98,6 +98,11 @@ def make_profile_parser() -> argparse.ArgumentParser:
         default=None,
         help="Write the text report to a file (optional)",
     )
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Profile process() against the existing index (after a file change)",
+    )
     return parser
 
 
