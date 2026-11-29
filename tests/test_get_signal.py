@@ -29,7 +29,7 @@ def test_get_signal_returns_the_named_signal_with_line_numbers() -> None:
             db,
             "signals/always_ready.py",
             "always_ready",
-            include_call_sites=True,
+            include_model_refs=True,
         )
         missing = get_signal(db, "signals/always_ready.py", "missing")
     finally:

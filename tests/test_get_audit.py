@@ -37,7 +37,7 @@ def test_get_audit_returns_the_named_audit_with_line_numbers() -> None:
             db,
             "audits/not_null_customer_id.sql",
             "not_null_customer_id",
-            include_call_sites=True,
+            include_model_refs=True,
         )
         missing = get_audit(db, "audits/not_null_customer_id.sql", "missing")
     finally:

@@ -133,7 +133,7 @@ async def _print_tools() -> None:
                     {
                         "file_path": "macros/cents_to_dollars.sql",
                         "macro_name": "cents_to_dollars",
-                        "include_call_sites": True,
+                        "include_query_refs": True,
                     },
                 )
             ),
@@ -146,7 +146,7 @@ async def _print_tools() -> None:
                     {
                         "file_path": "audits/not_null_customer_id.sql",
                         "audit_name": "not_null_customer_id",
-                        "include_call_sites": True,
+                        "include_model_refs": True,
                     },
                 )
             ),

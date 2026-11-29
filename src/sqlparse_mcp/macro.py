@@ -26,7 +26,7 @@ ORDER BY models.qualified_name, queries.name
 
 
 def get_macro(
-    db: ProjectDB, file_path: str, macro_name: str, include_call_sites: bool = False
+    db: ProjectDB, file_path: str, macro_name: str, include_query_refs: bool = False
 ) -> str:
     path_key = file_path.strip()
     name = macro_name.strip()
@@ -48,7 +48,7 @@ def get_macro(
             ]
             header = [f"Type: {rows[0]['kind']}", ""]
             lines = [*header, *body]
-            if include_call_sites:
+            if include_query_refs:
                 catalog = default_catalog(db)
                 sites = [
                     (

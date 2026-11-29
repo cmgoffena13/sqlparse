@@ -238,57 +238,49 @@ def get_test(ctx: Context, file_path: str, test_name: str) -> str:
 
 @mcp.tool()
 def get_macro(
-    ctx: Context, file_path: str, macro_name: str, include_call_sites: bool = False
+    ctx: Context, file_path: str, macro_name: str, include_query_refs: bool = False
 ) -> str:
     """
     Return a macro's definition.
-
-    Exclude model query references by default; set ``include_call_sites`` to include them.
     """
     return _processor(ctx).run_query(
-        lambda db: run_get_macro(db, file_path, macro_name, include_call_sites)
+        lambda db: run_get_macro(db, file_path, macro_name, include_query_refs)
     )
 
 
 @mcp.tool()
 def get_audit(
-    ctx: Context, file_path: str, audit_name: str, include_call_sites: bool = False
+    ctx: Context, file_path: str, audit_name: str, include_model_refs: bool = False
 ) -> str:
     """
     Return an audit's definition.
-
-    Exclude model references by default; set ``include_call_sites`` to include them.
     """
     return _processor(ctx).run_query(
-        lambda db: run_get_audit(db, file_path, audit_name, include_call_sites)
+        lambda db: run_get_audit(db, file_path, audit_name, include_model_refs)
     )
 
 
 @mcp.tool()
 def get_signal(
-    ctx: Context, file_path: str, signal_name: str, include_call_sites: bool = False
+    ctx: Context, file_path: str, signal_name: str, include_model_refs: bool = False
 ) -> str:
     """
     Return a signal's definition.
-
-    Exclude model references by default; set ``include_call_sites`` to include them.
     """
     return _processor(ctx).run_query(
-        lambda db: run_get_signal(db, file_path, signal_name, include_call_sites)
+        lambda db: run_get_signal(db, file_path, signal_name, include_model_refs)
     )
 
 
 @mcp.tool()
 def get_materialization(
-    ctx: Context, file_path: str, materialization_name: str, include_call_sites: bool = False
+    ctx: Context, file_path: str, materialization_name: str, include_model_refs: bool = False
 ) -> str:
     """
     Return a materialization's definition.
-
-    Exclude model references by default; set ``include_call_sites`` to include them.
     """
     return _processor(ctx).run_query(
-        lambda db: run_get_materialization(db, file_path, materialization_name, include_call_sites)
+        lambda db: run_get_materialization(db, file_path, materialization_name, include_model_refs)
     )
 
 

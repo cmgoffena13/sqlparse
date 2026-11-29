@@ -22,7 +22,7 @@ ORDER BY models.qualified_name
 
 
 def get_signal(
-    db: ProjectDB, file_path: str, signal_name: str, include_call_sites: bool = False
+    db: ProjectDB, file_path: str, signal_name: str, include_model_refs: bool = False
 ) -> str:
     path_key = file_path.strip()
     name = signal_name.strip()
@@ -43,7 +43,7 @@ def get_signal(
                 for lineno, line in enumerate(text.splitlines()[start - 1 : end], start)
             ]
             lines = list(body)
-            if include_call_sites:
+            if include_model_refs:
                 catalog = default_catalog(db)
                 models = [
                     omit_default_catalog(str(row["qualified_name"]), catalog)

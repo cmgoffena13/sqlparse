@@ -49,7 +49,7 @@ def test_get_materialization_returns_the_named_materialization_with_line_numbers
             db,
             "materializations/pass_through.py",
             "pass_through",
-            include_call_sites=True,
+            include_model_refs=True,
         )
         missing = get_materialization(db, "materializations/pass_through.py", "missing")
     finally:
