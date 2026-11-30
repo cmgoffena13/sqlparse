@@ -311,7 +311,10 @@ def test_column_relations_dependents_keep_selected_anonymous_id() -> None:
             "ext_src.events.anonymous_id",
             "dependents",
         )
-        bare = get_column_relations(db, "app.events", "$", "anonymous_id", "dependencies")
+        bare = get_column_relations(db, "app.events", "$", "anonymous_id", "dependents")
+        bare_dependencies = get_column_relations(
+            db, "app.events", "$", "anonymous_id", "dependencies"
+        )
         event_id = get_column_relations(db, "app.events", "$", "id", "dependents")
     finally:
         db.close()
@@ -320,7 +323,8 @@ def test_column_relations_dependents_keep_selected_anonymous_id() -> None:
         "\n"
         "app.page_summary/$event_counts/app.events.total_users (E, M)\n"
     )
-    assert bare == (
+    assert bare == anonymous_id
+    assert bare_dependencies == (
         "anonymous_id matches more than one column. Pass one of:\n"
         "$missing_accounts.anonymous_id (J)\n"
         "ext_src.events.anonymous_id (J, S)\n"
