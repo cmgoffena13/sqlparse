@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 from typing import cast
 
@@ -150,7 +151,9 @@ class SQLMeshParser:
         materializations_snapshot, known_materializations = self._prepare_materializations(
             files_snapshot, sync_materializations
         )
-        models_snapshot, extracted_models = self._sync_models(files_snapshot, refreshed_model_paths)
+        models_snapshot, extracted_models, metadata_models = self._sync_models(
+            files_snapshot, refreshed_model_paths
+        )
         extracted_ids = [
             models_snapshot[model_qualified_name(model)]["id"] for model in extracted_models
         ]
@@ -194,6 +197,14 @@ class SQLMeshParser:
             sync_signals=sync_signals,
             sync_materializations=sync_materializations,
         )
+        if metadata_models:
+            self._sync_metadata_models(
+                metadata_models,
+                models_snapshot,
+                known_audits,
+                known_signals,
+                known_materializations,
+            )
         if sync_tests:
             self._sync_test_rows(
                 files_snapshot,
@@ -275,9 +286,10 @@ class SQLMeshParser:
         self,
         files_snapshot: dict[str, FileSnapshot],
         refreshed_paths: set[str] | None,
-    ) -> tuple[dict[str, ModelSnapshot], list[Model]]:
+    ) -> tuple[dict[str, ModelSnapshot], list[Model], list[Model]]:
         models_snapshot = self.db.get_models_snapshot()
         extracted_models: list[Model] = []
+        metadata_models: list[Model] = []
         pending = list(self.context.models.values())
         if refreshed_paths is not None:
             live_names = {model_qualified_name(model) for model in pending}
@@ -288,9 +300,18 @@ class SQLMeshParser:
                 if name in live_names:
                     row["seen"] = True
         for model in pending:
+            qualified_name = model_qualified_name(model)
+            prior = models_snapshot.get(qualified_name)
+            metadata_only = (
+                prior is not None
+                and prior["data_hash"] == model.data_hash
+                and prior["metadata_hash"] != model.metadata_hash
+            )
             if self._sync_model(model, files_snapshot, models_snapshot):
                 extracted_models.append(model)
-        return models_snapshot, extracted_models
+            elif metadata_only:
+                metadata_models.append(model)
+        return models_snapshot, extracted_models, metadata_models
 
     def _load_query_column_state(
         self,
@@ -752,12 +773,9 @@ class SQLMeshParser:
         data_hash = model.data_hash
         metadata_hash = model.metadata_hash
         prior = models_snapshot.get(qualified_name)
-        need_extract = (
-            prior is None
-            or prior["data_hash"] != data_hash
-            or prior["metadata_hash"] != metadata_hash
-        )
-        if prior is not None and not need_extract:
+        data_changed = prior is None or prior["data_hash"] != data_hash
+        metadata_changed = prior is None or prior["metadata_hash"] != metadata_hash
+        if prior is not None and not data_changed and not metadata_changed:
             models_snapshot[qualified_name] = {
                 "id": prior["id"],
                 "snapshot_hash": prior["snapshot_hash"],
@@ -845,7 +863,7 @@ class SQLMeshParser:
                 "direct_dependents_count": dependents_count,
                 "seen": True,
             }
-        return need_extract
+        return data_changed
 
     def _model_query_spans(self, bundle: ModelExtractBundle) -> list[tuple[str, int, int]]:
         spans: list[tuple[str, int, int]] = []
@@ -883,6 +901,100 @@ class SQLMeshParser:
                 "model_macros",
                 {"macro_name": macro_name, "model_id": model_id, "query_id": query_id},
             )
+
+    def _sync_metadata_models(
+        self,
+        models: list[Model],
+        models_snapshot: dict[str, ModelSnapshot],
+        known_audits: set[str],
+        known_signals: set[str],
+        known_materializations: set[str],
+    ) -> None:
+        model_ids = [models_snapshot[model_qualified_name(model)]["id"] for model in models]
+        self.db.delete_model_audits_for_models(model_ids)
+        self.db.delete_model_signals_for_models(model_ids)
+        self.db.delete_model_materializations_for_models(model_ids)
+        for model in models:
+            self._sync_model_audits(model, models_snapshot, known_audits)
+            self._sync_model_signals(model, models_snapshot, known_signals)
+            self._sync_model_materializations(model, models_snapshot, known_materializations)
+        self._sync_column_metadata(models, models_snapshot)
+
+    def _sync_column_metadata(
+        self,
+        models: list[Model],
+        models_snapshot: dict[str, ModelSnapshot],
+    ) -> None:
+        model_ids = [models_snapshot[model_qualified_name(model)]["id"] for model in models]
+        grouped: dict[int, list[sqlite3.Row]] = {model_id: [] for model_id in model_ids}
+        for row in self.db.get_column_rows_for_models(model_ids):
+            grouped[int(row["model_id"])].append(row)
+        for model in models:
+            model_name = model_qualified_name(model)
+            model_id = models_snapshot[model_name]["id"]
+            descriptions = model.column_descriptions
+            not_null_columns = not_null_column_names(model, self.context._audits)
+            unique_columns = unique_values_column_names(model)
+            final_query = final_query_name(model_name)
+            for row in grouped[model_id]:
+                name = str(row["name"])
+                is_final = row["query_name"] == final_query
+                description = descriptions.get(name) if is_final else None
+                nullable = None if not is_final else name not in not_null_columns
+                unique_constraint = None if not is_final else name in unique_columns
+                stored_nullable = None if row["nullable"] is None else bool(row["nullable"])
+                stored_unique = (
+                    None if row["unique_constraint"] is None else bool(row["unique_constraint"])
+                )
+                changed = (
+                    row["description"] != description
+                    or stored_nullable != nullable
+                    or stored_unique != unique_constraint
+                )
+                if changed:
+                    is_select = bool(row["is_select"])
+                    digest = snapshot_hash(
+                        [
+                            model_id,
+                            row["file_id"],
+                            row["query_id"],
+                            row["query_name"],
+                            row["from_table"],
+                            name,
+                            row["column_name"],
+                            row["qualified_name"],
+                            row["data_type"],
+                            nullable,
+                            unique_constraint,
+                            row["line_start"],
+                            row["line_end"],
+                            row["context"],
+                            description,
+                            is_select,
+                        ]
+                    )
+                    self._queue(
+                        "columns",
+                        {
+                            "id": row["id"],
+                            "file_id": row["file_id"],
+                            "query_id": row["query_id"],
+                            "model_id": model_id,
+                            "from_table": row["from_table"],
+                            "name": name,
+                            "column_name": row["column_name"],
+                            "qualified_name": row["qualified_name"],
+                            "data_type": row["data_type"],
+                            "nullable": nullable,
+                            "unique_constraint": unique_constraint,
+                            "line_start": row["line_start"],
+                            "line_end": row["line_end"],
+                            "context": row["context"],
+                            "description": description,
+                            "is_select": is_select,
+                            "snapshot_hash": digest,
+                        },
+                    )
 
     def _sync_model_audits(
         self,

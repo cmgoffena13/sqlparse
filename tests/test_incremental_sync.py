@@ -769,3 +769,217 @@ def test_processor_clears_file_cache_each_process(tmp_path: Path) -> None:
     finally:
         processor.close()
         db.close()
+
+
+def test_incremental_metadata_edit_skips_column_extract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlmesh.core.model import Model
+
+    from src.parse.column_lineage import ModelExtractBundle, extract_model_bundle
+
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        customers_id = db.connection.execute(
+            "SELECT id, data_hash, metadata_hash, description FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        ).fetchone()
+        prior_lineage = db.connection.execute(
+            "SELECT COUNT(*) AS n FROM column_lineage WHERE ref_column_model_id = ?",
+            (customers_id["id"],),
+        ).fetchone()["n"]
+        prior_columns = db.connection.execute(
+            "SELECT COUNT(*) AS n FROM columns WHERE model_id = ?",
+            (customers_id["id"],),
+        ).fetchone()["n"]
+        prior_audits = {
+            str(item["audit_name"])
+            for item in db.fetch(
+                "SELECT audit_name FROM model_audits WHERE model_id = ?",
+                (customers_id["id"],),
+            )
+        }
+        prior_signals = {
+            str(item["signal_name"])
+            for item in db.fetch(
+                "SELECT signal_name FROM model_signals WHERE model_id = ?",
+                (customers_id["id"],),
+            )
+        }
+        bundle_calls = {"count": 0}
+        id_index_loads = {"count": 0}
+        column_loads = {"count": 0}
+        query_loads = {"count": 0}
+        lineage_deletes: list[list[int]] = []
+        real_bundle = extract_model_bundle
+        real_id_index = ProjectDB.get_columns_id_index
+        real_columns = ProjectDB.get_columns_snapshot_for_models
+        real_queries = ProjectDB.get_queries_snapshot_for_models
+        real_delete = ProjectDB.delete_column_lineage_for_models
+
+        def tracking_bundle(model: Model) -> ModelExtractBundle:
+            bundle_calls["count"] += 1
+            return real_bundle(model)
+
+        def tracking_id_index(self: ProjectDB) -> object:
+            id_index_loads["count"] += 1
+            return real_id_index(self)
+
+        def tracking_columns(self: ProjectDB, model_ids: list[int]) -> object:
+            column_loads["count"] += 1
+            return real_columns(self, model_ids)
+
+        def tracking_queries(self: ProjectDB, model_ids: list[int]) -> object:
+            query_loads["count"] += 1
+            return real_queries(self, model_ids)
+
+        def tracking_delete(self: ProjectDB, model_ids: list[int]) -> None:
+            lineage_deletes.append(list(model_ids))
+            real_delete(self, model_ids)
+
+        monkeypatch.setattr("src.parse.sqlmesh_parser.extract_model_bundle", tracking_bundle)
+        monkeypatch.setattr(ProjectDB, "get_columns_id_index", tracking_id_index)
+        monkeypatch.setattr(ProjectDB, "get_columns_snapshot_for_models", tracking_columns)
+        monkeypatch.setattr(ProjectDB, "get_queries_snapshot_for_models", tracking_queries)
+        monkeypatch.setattr(ProjectDB, "delete_column_lineage_for_models", tracking_delete)
+        customers = root / "models" / "customers.sql"
+        text = customers.read_text(encoding="utf-8")
+        customers.write_text(
+            text.replace(
+                "description 'Customer grain with order amounts'",
+                "description 'Customer grain updated'",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        time.sleep(0.01)
+        processor.process()
+        row = db.connection.execute(
+            "SELECT data_hash, metadata_hash, description FROM models WHERE id = ?",
+            (customers_id["id"],),
+        ).fetchone()
+        audits = {
+            str(item["audit_name"])
+            for item in db.fetch(
+                "SELECT audit_name FROM model_audits WHERE model_id = ?",
+                (customers_id["id"],),
+            )
+        }
+        assert processor.files_indexed == 1
+        assert bundle_calls["count"] == 0
+        assert id_index_loads["count"] == 0
+        assert column_loads["count"] == 0
+        assert query_loads["count"] == 0
+        assert lineage_deletes == []
+        assert row["description"] == "Customer grain updated"
+        assert row["data_hash"] == customers_id["data_hash"]
+        assert row["metadata_hash"] != customers_id["metadata_hash"]
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM column_lineage WHERE ref_column_model_id = ?",
+                (customers_id["id"],),
+            ).fetchone()["n"]
+            == prior_lineage
+        )
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM columns WHERE model_id = ?",
+                (customers_id["id"],),
+            ).fetchone()["n"]
+            == prior_columns
+        )
+        signals = {
+            str(item["signal_name"])
+            for item in db.fetch(
+                "SELECT signal_name FROM model_signals WHERE model_id = ?",
+                (customers_id["id"],),
+            )
+        }
+        assert audits == prior_audits
+        assert audits == {"not_null_customer_id"}
+        assert signals == prior_signals
+        assert signals == {"always_ready"}
+    finally:
+        processor.close()
+        db.close()
+
+
+def test_incremental_metadata_audit_edit_updates_unique_without_column_extract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlmesh.core.model import Model
+
+    from src.parse.column_lineage import ModelExtractBundle, extract_model_bundle
+
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    db = ProjectDB(root)
+    processor = ProjectProcessor(db, root)
+    try:
+        processor.process(full=True)
+        customers_id = db.connection.execute(
+            "SELECT id, data_hash FROM models WHERE qualified_name = ?",
+            (CUSTOMERS_FQN,),
+        ).fetchone()
+        unique_column = db.connection.execute(
+            """
+            SELECT id FROM columns
+            WHERE model_id = ? AND name = 'customer_id' AND unique_constraint = 1
+            """,
+            (customers_id["id"],),
+        ).fetchone()
+        prior_lineage = db.connection.execute(
+            "SELECT COUNT(*) AS n FROM column_lineage WHERE ref_column_model_id = ?",
+            (customers_id["id"],),
+        ).fetchone()["n"]
+        bundle_calls = {"count": 0}
+        real_bundle = extract_model_bundle
+
+        def tracking_bundle(model: Model) -> ModelExtractBundle:
+            bundle_calls["count"] += 1
+            return real_bundle(model)
+
+        monkeypatch.setattr("src.parse.sqlmesh_parser.extract_model_bundle", tracking_bundle)
+        customers = root / "models" / "customers.sql"
+        text = customers.read_text(encoding="utf-8")
+        customers.write_text(
+            text.replace("    unique_values(columns := (customer_id)),\n", "", 1),
+            encoding="utf-8",
+        )
+        time.sleep(0.01)
+        processor.process()
+        row = db.connection.execute(
+            """
+            SELECT models.data_hash, columns.unique_constraint
+            FROM models
+            INNER JOIN columns ON columns.model_id = models.id
+            WHERE columns.id = ?
+            """,
+            (unique_column["id"],),
+        ).fetchone()
+        audits = {
+            str(item["audit_name"])
+            for item in db.fetch(
+                "SELECT audit_name FROM model_audits WHERE model_id = ?",
+                (customers_id["id"],),
+            )
+        }
+        assert bundle_calls["count"] == 0
+        assert row["data_hash"] == customers_id["data_hash"]
+        assert row["unique_constraint"] == 0
+        assert "unique_values" not in audits
+        assert "not_null_customer_id" in audits
+        assert (
+            db.connection.execute(
+                "SELECT COUNT(*) AS n FROM column_lineage WHERE ref_column_model_id = ?",
+                (customers_id["id"],),
+            ).fetchone()["n"]
+            == prior_lineage
+        )
+    finally:
+        processor.close()
+        db.close()

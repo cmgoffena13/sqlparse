@@ -399,6 +399,36 @@ class ProjectDB:
         )
         return {str(row["qualified_name"]): self._column_snapshot(row) for row in cursor}
 
+    def get_column_rows_for_models(self, model_ids: list[int]) -> list[sqlite3.Row]:
+        placeholders = ",".join(["?"] * len(model_ids))
+        return self.fetch(
+            f"""
+            SELECT
+                columns.id,
+                columns.file_id,
+                columns.query_id,
+                columns.model_id,
+                columns.from_table,
+                columns.name,
+                columns.column_name,
+                columns.qualified_name,
+                columns.data_type,
+                columns.nullable,
+                columns.unique_constraint,
+                columns.line_start,
+                columns.line_end,
+                columns.context,
+                columns.description,
+                columns.is_select,
+                columns.snapshot_hash,
+                queries.qualified_name AS query_name
+            FROM columns
+            INNER JOIN queries ON queries.id = columns.query_id
+            WHERE columns.model_id IN ({placeholders})
+            """,  # noqa: S608
+            tuple(model_ids),
+        )
+
     def get_columns_id_index(self) -> dict[str, ColumnSnapshot]:
         cursor = self.connection.execute("SELECT id, model_id, qualified_name FROM columns")
         return {
