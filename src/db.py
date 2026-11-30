@@ -441,6 +441,10 @@ class ProjectDB:
             for row in cursor
         }
 
+    def get_select_column_qualified_names(self) -> set[str]:
+        cursor = self.connection.execute("SELECT qualified_name FROM columns WHERE is_select = 1")
+        return {str(row["qualified_name"]) for row in cursor}
+
     def delete_columns(self, columns: dict[str, ColumnSnapshot]) -> None:
         column_ids = [row["id"] for row in columns.values() if not row["seen"]]
         self.delete_ids("columns", column_ids)

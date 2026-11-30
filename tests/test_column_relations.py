@@ -25,6 +25,7 @@ SHOP_COLUMN_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "shop_colum
 EXT_ORDERS = "ext_shop.orders"
 ORDERS_CLEAN = "shop.orders_clean"
 DAILY = "shop.daily"
+AMBIGUOUS_OUTPUT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ambiguous_output_column"
 
 
 def test_column_parts_from_qn_splits_label_tail() -> None:
@@ -293,3 +294,45 @@ def test_column_relations_accepts_get_query_model_qualified_names() -> None:
         f"{ORDERS_CLEAN}/$/{EXT_ORDERS}.event_date_et (A, M)\n"
         f"└── {EXT_ORDERS}/$EXTERNAL/event_date\n"
     )
+
+
+def test_column_relations_dependents_keep_selected_anonymous_id() -> None:
+    db = ProjectDB(AMBIGUOUS_OUTPUT_FIXTURE)
+    try:
+        ProjectProcessor(db, AMBIGUOUS_OUTPUT_FIXTURE).process(full=True)
+        anonymous_id = get_column_relations(
+            db,
+            "app.events",
+            "$",
+            "ext_src.events.anonymous_id",
+            "dependents",
+        )
+        event_id = get_column_relations(db, "app.events", "$", "id", "dependents")
+    finally:
+        db.close()
+    assert anonymous_id == (
+        "app.downstream_events/$downstream_events/app.events.visitor_id (A, M)\n"
+        "\n"
+        "app.page_summary/$event_counts/app.events.total_users (E, M)\n"
+    )
+    assert event_id == (
+        "app.downstream_events/$downstream_events/app.events.event_fingerprint (A, M)\n"
+        "\n"
+        "app.page_summary/$event_counts/app.events.total_events (E, M)\n"
+    )
+
+
+def test_column_relations_unknown_alias_is_missing_column() -> None:
+    db = ProjectDB(AMBIGUOUS_OUTPUT_FIXTURE)
+    try:
+        ProjectProcessor(db, AMBIGUOUS_OUTPUT_FIXTURE).process(full=True)
+        alias = get_column_relations(db, "app.events", "$", "mi.anonymous_id", "dependents")
+        cte = get_column_relations(
+            db, "app.events", "$", "missing_accounts.anonymous_id", "dependents"
+        )
+        selected = get_column_relations(db, "app.events", "$", "account_id", "dependents")
+    finally:
+        db.close()
+    assert alias == "No column found."
+    assert cte == "No relations."
+    assert selected == "No relations."

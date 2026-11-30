@@ -1,0 +1,14 @@
+- name: ext_src.events
+  columns:
+    id: INT
+    anonymous_id: TEXT
+    user_id: INT
+    event_date: DATE
+- name: users.id_lookup
+  columns:
+    anonymous_id: TEXT
+    canonical_id: INT
+- name: users.accounts
+  columns:
+    canonical_id: INT
+    account_id: INT

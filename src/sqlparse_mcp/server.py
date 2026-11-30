@@ -278,7 +278,7 @@ def get_column_relations(
     Return column relations for ``model/query/column``.
 
     ``query`` defaults to ``$`` if not provided.
-    ``column`` should include the source query name or catalog.schema.table name.
+    ``column`` should include the source query name or input source catalog.schema.table name.
     Ex. ``$cte_name.customer_id`` or ``catalog.schema.table.column_name``
 
     Excludes test files from dependents by default; set ``include_tests`` to include them.

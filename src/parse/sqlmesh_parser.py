@@ -89,6 +89,8 @@ class SQLMeshParser:
             (Path(config_path).resolve(), config.project or Path(config_path).name)
             for config_path, config in self.context.configs.items()
         ]
+        self._select_column_names: set[str] = set()
+        self._touched_column_names: set[str] = set()
 
     def _new_batches(self) -> dict[str, list[dict[str, object]]]:
         return {table: [] for table in BATCH_TABLES}
@@ -142,6 +144,8 @@ class SQLMeshParser:
         sync_materializations: bool = True,
         refreshed_model_paths: set[str] | None = None,
     ) -> int:
+        self._select_column_names = set()
+        self._touched_column_names = set()
         projects_snapshot = self.db.get_projects_snapshot()
         gateways_snapshot = self.db.get_project_gateways_snapshot()
         self._sync_projects(projects_snapshot, gateways_snapshot)
@@ -445,6 +449,14 @@ class SQLMeshParser:
         self.db.delete_test_references(test_references_snapshot)
         self.db.delete_tests(tests_snapshot)
 
+    def _indexed_select_names(self, columns_index: dict[str, ColumnSnapshot]) -> set[str]:
+        names = {name for name in self._select_column_names if name in columns_index}
+        pending = [name for name in columns_index if name not in self._touched_column_names]
+        if pending:
+            stored = self.db.get_select_column_qualified_names()
+            names.update(name for name in pending if name in stored)
+        return names
+
     def _rewrite_column_lineage(
         self,
         extracted_models: list[Model],
@@ -462,7 +474,10 @@ class SQLMeshParser:
                 relation_count_ids.update(self.db.lineage_neighbor_model_ids(link_model_ids))
             self.db.delete_column_lineage_for_models(link_model_ids)
         column_lineage_snapshot: dict[str, ColumnLineageSnapshot] = {}
-        column_name_index = build_column_name_index(columns_index)
+        column_name_index = build_column_name_index(
+            columns_index,
+            self._indexed_select_names(columns_index),
+        )
         model_name_to_id = {
             model_qualified_name(synced): models_snapshot[model_qualified_name(synced)]["id"]
             for synced in self.context.models.values()
@@ -1158,6 +1173,11 @@ class SQLMeshParser:
             line_end = column["line_end"]
             context = column["context"]
             is_select = column["is_select"]
+            self._touched_column_names.add(qualified_name)
+            if is_select:
+                self._select_column_names.add(qualified_name)
+            else:
+                self._select_column_names.discard(qualified_name)
             is_final = query_name == final_query
             description = column_descriptions.get(name) if is_final else None
             nullable = None if not is_final else name not in not_null_columns
@@ -1378,7 +1398,10 @@ class SQLMeshParser:
         *,
         file_ids: set[int] | None,
     ) -> None:
-        column_name_index = build_column_name_index(columns_snapshot)
+        column_name_index = build_column_name_index(
+            columns_snapshot,
+            self._indexed_select_names(columns_snapshot),
+        )
         for metadata in self.context._model_test_metadata:
             path = Path(str(metadata.path))
             relative = path.resolve().relative_to(self.root).as_posix()

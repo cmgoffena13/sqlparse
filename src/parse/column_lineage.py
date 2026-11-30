@@ -81,7 +81,10 @@ def prepare_model_query(model: Model) -> PreparedModelQuery:
     )
 
 
-def build_column_name_index(qualified_names: Mapping[str, object]) -> ColumnNameIndex:
+def build_column_name_index(
+    qualified_names: Mapping[str, object],
+    select_names: set[str] | None = None,
+) -> ColumnNameIndex:
     index: ColumnNameIndex = {}
     for qualified_name in qualified_names:
         model, sep, rest = qualified_name.partition("/")
@@ -89,7 +92,13 @@ def build_column_name_index(qualified_names: Mapping[str, object]) -> ColumnName
         if sep and sep2:
             query_name = f"{model}/{query}"
             bare = column.rsplit(".", 1)[-1]
-            index.setdefault(query_name, {}).setdefault(bare, []).append(qualified_name)
+            names = index.setdefault(query_name, {}).setdefault(bare, [])
+            names.append(qualified_name)
+            selected = (
+                [name for name in names if name in select_names] if select_names is not None else []
+            )
+            if len(names) > 1 and len(selected) == 1:
+                names[:] = selected
     return index
 
 
@@ -217,6 +226,14 @@ def _table_source_name(table: exp.Table, *, default_catalog: str | None, dialect
     return normalized_model_name(table, default_catalog, dialect)
 
 
+def _cte_source_name(scope: Scope, alias: str) -> str:
+    parent = scope.expression.parent
+    name = alias
+    if isinstance(parent, exp.CTE):
+        name = parent.alias_or_name
+    return name
+
+
 def _resolved_source(
     scope: Scope,
     table_alias: str | None,
@@ -229,7 +246,7 @@ def _resolved_source(
     if isinstance(source, exp.Table):
         source_name = _table_source_name(source, default_catalog=default_catalog, dialect=dialect)
     if table_alias is not None and isinstance(source, Scope) and source.is_cte:
-        source_name = stored_query_name(table_alias)
+        source_name = stored_query_name(_cte_source_name(source, table_alias))
     return source_name
 
 
@@ -593,7 +610,7 @@ def _table_column_qn(
             _qualified_name(source_query_name, None, column.name, dialect),
         )
     if isinstance(source, Scope) and source.is_cte:
-        cte_name = column.table
+        cte_name = _cte_source_name(source, column.table)
         query_name = model_query_name(model_name, cte_name)
         expression = next(
             (
