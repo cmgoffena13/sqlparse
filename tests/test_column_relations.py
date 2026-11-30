@@ -228,7 +228,11 @@ def test_column_relations_join_column_uses_table_qualified_label() -> None:
         )
     finally:
         db.close()
-    assert bare == join_col
+    assert bare == (
+        "customer_id matches more than one column. Pass one of:\n"
+        f"{CUSTOMERS}.customer_id (J, G, S)\n"
+        f"{ORDERS}.customer_id (J)\n"
+    )
     assert unquoted == join_col
     assert f"{CUSTOMERS}/$/$cte.customer_id (S)" in join_col
     assert f"{CUSTOMERS}/$cte/{RAW_CUSTOMERS}.customer_id (J, S, M)" in join_col
@@ -307,6 +311,7 @@ def test_column_relations_dependents_keep_selected_anonymous_id() -> None:
             "ext_src.events.anonymous_id",
             "dependents",
         )
+        bare = get_column_relations(db, "app.events", "$", "anonymous_id", "dependencies")
         event_id = get_column_relations(db, "app.events", "$", "id", "dependents")
     finally:
         db.close()
@@ -314,6 +319,11 @@ def test_column_relations_dependents_keep_selected_anonymous_id() -> None:
         "app.downstream_events/$downstream_events/app.events.visitor_id (A, M)\n"
         "\n"
         "app.page_summary/$event_counts/app.events.total_users (E, M)\n"
+    )
+    assert bare == (
+        "anonymous_id matches more than one column. Pass one of:\n"
+        "$missing_accounts.anonymous_id (J)\n"
+        "ext_src.events.anonymous_id (J, S)\n"
     )
     assert event_id == (
         "app.downstream_events/$downstream_events/app.events.event_fingerprint (A, M)\n"

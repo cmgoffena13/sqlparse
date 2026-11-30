@@ -481,6 +481,41 @@ def _format_dependency_tree(db: ProjectDB, column_ids: list[int], page: int) -> 
     return result
 
 
+def _matched_columns(db: ProjectDB, column_ids: list[int]) -> list[tuple[str, list[str]]]:
+    places: OrderedDict[str, list[str]] = OrderedDict()
+    if column_ids:
+        placeholders = ", ".join("?" for _ in column_ids)
+        rows = db.connection.execute(
+            f"""
+            SELECT
+                columns.column_name,
+                lineage.ref_kind
+            FROM columns
+            LEFT JOIN column_lineage AS lineage
+                ON lineage.ref_column_id = columns.id
+            WHERE columns.id IN ({placeholders})
+            ORDER BY columns.column_name, lineage.ref_kind
+            """,  # noqa: S608
+            column_ids,
+        )
+        for row in rows:
+            kinds = places.setdefault(str(row["column_name"]), [])
+            ref_kind = row["ref_kind"]
+            if ref_kind and ref_kind not in kinds:
+                kinds.append(str(ref_kind))
+    return list(places.items())
+
+
+def _ambiguous_column_message(
+    column: str,
+    places: list[tuple[str, list[str]]],
+    catalog: str | None,
+) -> str:
+    lines = [f"{omit_default_catalog(name, catalog)}{_use_label(kinds)}" for name, kinds in places]
+    shown = "\n".join(lines)
+    return f"{column} matches more than one column. Pass one of:\n{shown}\n"
+
+
 def get_column_relations(
     db: ProjectDB,
     model: str,
@@ -505,8 +540,11 @@ def get_column_relations(
             resolved = _resolve_query_name(model_resolved, query)
             relative = _relative_query(model_resolved, resolved)
             column_ids = resolve_column_ids(db, model_resolved, relative, column_key)
+            places = _matched_columns(db, column_ids)
             if not column_ids:
                 result = "No column found."
+            elif len(places) > 1:
+                result = _ambiguous_column_message(column_key, places, default_catalog(db))
             elif relation == "dependencies":
                 result = _format_dependency_tree(db, column_ids, page)
             else:
