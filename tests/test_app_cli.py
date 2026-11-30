@@ -49,6 +49,13 @@ def test_profile_indexes_and_prints_phase_timings(
     assert "Wall time:" in captured.out
     assert "Mode: full" in captured.out
     assert "parser.sync" in captured.out
+    assert "parser._sync_models" in captured.out
+    assert "parser._load_query_column_state" in captured.out
+    assert "parser._sync_extract_bodies" in captured.out
+    assert "parser._rewrite_model_links" in captured.out
+    assert "parser._rewrite_column_lineage" in captured.out
+    assert "parser._finalize_sync" in captured.out
+    assert "column_lineage.build_column_name_index" in captured.out
     assert "parser._extract_models" in captured.out
     assert "context_update.update_context" in captured.out
     assert "sqlmesh.Context.load" in captured.out
