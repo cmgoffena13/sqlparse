@@ -16,6 +16,7 @@ from src.sqlparse_mcp.model_utils import (
 )
 
 _PAGE_SIZE = 100
+_NO_EXTERNAL_DEPENDENCIES = "External models have no dependencies, they are the first layer"
 
 _MODEL_TESTS_SQL = """
 SELECT
@@ -169,19 +170,21 @@ def get_model_relations(
     page: int = 1,
 ) -> str:
     key = model.strip()
-    names = resolve_models_for_input(db, key) if key else []
+    models = resolve_models_for_input(db, key) if key else []
     result = empty_model_message()
     if key:
         result = model_not_found_message()
-        if len(names) > 1:
+        if len(models) > 1:
             result = ambiguous_model_path_message()
-        elif len(names) == 1:
-            resolved = names[0]
+        elif len(models) == 1:
+            resolved, kind = models[0]
             dependencies, dependents = _load_graph(db)
             children = dependents if relation == "dependents" else dependencies
             siblings = [child for child in children.get(resolved, ()) if child != resolved]
             result = "No relations."
-            if siblings:
+            if relation == "dependencies" and kind == "EXTERNAL":
+                result = _NO_EXTERNAL_DEPENDENCIES
+            elif siblings:
                 window = page_window(len(siblings), page, _PAGE_SIZE, label=relation)
                 if isinstance(window, str):
                     result = window

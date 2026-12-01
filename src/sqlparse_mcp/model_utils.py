@@ -5,10 +5,10 @@ from src.db import ProjectDB
 from src.parse.column_lineage import FINAL_QUERY
 from src.parse.sqlmesh_utils import normalized_column_name, normalized_model_name
 
-_MODEL_BY_QN_SQL = "SELECT qualified_name FROM models WHERE qualified_name = ?"
+_MODEL_BY_QN_SQL = "SELECT qualified_name, kind FROM models WHERE qualified_name = ?"
 
 _MODEL_QNS_BY_FILE_SQL = """
-SELECT models.qualified_name
+SELECT models.qualified_name, models.kind
 FROM models
 INNER JOIN files
     ON files.id = models.file_id
@@ -93,41 +93,44 @@ def default_catalog(db: ProjectDB) -> str | None:
     return None if row is None else str(row["catalog_name"])
 
 
-def resolve_model_qualified_name_on(connection: sqlite3.Connection, name: str) -> str | None:
+def resolve_model_qualified_name_on(
+    connection: sqlite3.Connection, name: str
+) -> tuple[str, str] | None:
     key = name.strip()
-    resolved: str | None = None
+    resolved: tuple[str, str] | None = None
     row = connection.execute(_MODEL_BY_QN_SQL, (key,)).fetchone()
     if row is not None:
-        resolved = str(row["qualified_name"])
+        resolved = (str(row["qualified_name"]), str(row["kind"]))
     if resolved is None:
         for gateway in connection.execute(_GATEWAYS_SQL):
             candidate = normalized_model_name(key, gateway["catalog_name"], gateway["dialect"])
             if candidate != key:
                 hit = connection.execute(_MODEL_BY_QN_SQL, (candidate,)).fetchone()
                 if hit is not None:
-                    resolved = str(hit["qualified_name"])
+                    resolved = (str(hit["qualified_name"]), str(hit["kind"]))
                     break
     return resolved
 
 
 def resolve_model_qualified_name(db: ProjectDB, name: str) -> str | None:
-    return resolve_model_qualified_name_on(db.connection, name)
+    found = resolve_model_qualified_name_on(db.connection, name)
+    return None if found is None else found[0]
 
 
-def resolve_models_for_input(db: ProjectDB, model: str) -> list[str]:
+def resolve_models_for_input(db: ProjectDB, model: str) -> list[tuple[str, str]]:
     key = model.strip()
-    names: list[str] = []
+    models: list[tuple[str, str]] = []
     if key and is_model_file_path(key):
         path = normalize_file_path(key, db.root)
-        names = [
-            str(row["qualified_name"])
+        models = [
+            (str(row["qualified_name"]), str(row["kind"]))
             for row in db.connection.execute(_MODEL_QNS_BY_FILE_SQL, (path,))
         ]
     elif key:
-        resolved = resolve_model_qualified_name(db, key)
-        if resolved is not None:
-            names = [resolved]
-    return names
+        found = resolve_model_qualified_name_on(db.connection, key)
+        if found is not None:
+            models = [found]
+    return models
 
 
 def resolve_column_ids(

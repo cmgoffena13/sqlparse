@@ -24,6 +24,7 @@ from src.sqlparse_mcp.model_utils import (
 )
 
 _PAGE_SIZE = 100
+_NO_EXTERNAL_DEPENDENCIES = "External model columns have no dependencies, they are the first layer"
 
 _DEPENDENCIES_SQL = """
 SELECT
@@ -535,16 +536,16 @@ def get_column_relations(
 ) -> str:
     model_key = model.strip()
     column_key = column.strip()
-    names = resolve_models_for_input(db, model_key) if model_key else []
+    models = resolve_models_for_input(db, model_key) if model_key else []
     result = empty_model_message()
     if model_key and not column_key:
         result = "No column name given; pass a non-empty column name."
     if model_key and column_key:
         result = model_not_found_message()
-        if len(names) > 1:
+        if len(models) > 1:
             result = ambiguous_model_path_message()
-        elif len(names) == 1:
-            model_resolved = names[0]
+        elif len(models) == 1:
+            model_resolved, kind = models[0]
             resolved = _resolve_query_name(model_resolved, query)
             relative = _relative_query(model_resolved, resolved)
             column_ids = resolve_column_ids(db, model_resolved, relative, column_key)
@@ -555,6 +556,8 @@ def get_column_relations(
                 result = _ambiguous_column_message(column_key, places, default_catalog(db))
             elif relation == "dependencies":
                 result = _format_dependency_tree(db, column_ids, page)
+                if result == "No relations." and kind == "EXTERNAL":
+                    result = _NO_EXTERNAL_DEPENDENCIES
             elif len(places) > 1 and len(selected_ids) != 1:
                 result = (
                     _ambiguous_column_message(column_key, places, default_catalog(db))

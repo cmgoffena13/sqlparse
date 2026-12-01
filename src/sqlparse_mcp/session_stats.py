@@ -428,7 +428,7 @@ def _model_path(root: Path, qualified_name: str) -> str:
         try:
             resolved = resolve_model_qualified_name_on(connection, qualified_name)
             if resolved is not None:
-                row = connection.execute(_MODEL_PATH_SQL, (resolved,)).fetchone()
+                row = connection.execute(_MODEL_PATH_SQL, (resolved[0],)).fetchone()
                 if row is not None and row["path"]:
                     relative = str(row["path"])
         finally:

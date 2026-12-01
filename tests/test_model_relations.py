@@ -19,6 +19,18 @@ RAW_CUSTOMERS = "raw.customers"
 RAW_ORDERS = "raw.orders"
 
 
+def test_model_relations_external_model_has_no_dependencies() -> None:
+    db = ProjectDB(FIXTURE_PROJECT)
+    try:
+        ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
+        dependencies = get_model_relations(db, "raw.customers", "dependencies")
+        dependents = get_model_relations(db, "raw.customers", "dependents")
+    finally:
+        db.close()
+    assert dependencies == "External models have no dependencies, they are the first layer"
+    assert "sushi.customers" in dependents
+
+
 def test_model_relations_dependencies_tree() -> None:
     db = ProjectDB(FIXTURE_PROJECT)
     try:

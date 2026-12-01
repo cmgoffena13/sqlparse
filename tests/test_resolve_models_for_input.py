@@ -24,9 +24,12 @@ def test_resolve_models_for_input_accepts_name_and_path() -> None:
         missing_name = resolve_models_for_input(db, "sushi.missing")
     finally:
         db.close()
-    assert by_name == [CUSTOMERS_FQN]
-    assert by_path == [CUSTOMERS_FQN]
-    assert set(ambiguous) == {RAW_CUSTOMERS_FQN, RAW_ORDERS_FQN}
+    assert by_name == [(CUSTOMERS_FQN, "FULL")]
+    assert by_path == [(CUSTOMERS_FQN, "FULL")]
+    assert set(ambiguous) == {
+        (RAW_CUSTOMERS_FQN, "EXTERNAL"),
+        (RAW_ORDERS_FQN, "EXTERNAL"),
+    }
     assert missing_path == []
     assert missing_name == []
 
