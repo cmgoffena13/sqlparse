@@ -11,7 +11,7 @@ from sqlglot.optimizer.scope import Scope, ScopeType, find_all_in_scope, travers
 from sqlmesh.core.model import Model
 
 from src.parse.model_utils import model_qualified_name
-from src.parse.query_spans import model_query_line_spans
+from src.parse.query_spans import _expression_for_scope_walk, model_query_line_spans
 from src.parse.sqlmesh_utils import column_label, normalized_model_name
 
 FINAL_QUERY = "$"
@@ -35,7 +35,7 @@ class PreparedModelQuery(BaseModel):
 
 def _qualify_query(query: exp.Query, dialect: str, schema: dict | None) -> exp.Query:
     return qualify(
-        query,
+        _expression_for_scope_walk(query),
         dialect=dialect,
         schema=schema,
         validate_qualify_columns=False,
@@ -46,7 +46,7 @@ def _qualify_query(query: exp.Query, dialect: str, schema: dict | None) -> exp.Q
 def _ast_missing_types(query: exp.Query) -> bool:
     return any(column.type is None for column in query.find_all(exp.Column)) or any(
         expression.type is None
-        for scope in traverse_scope(query)
+        for scope in traverse_scope(_expression_for_scope_walk(query))
         if scope.is_cte or scope.is_root
         for expression in _select_projections(cast(exp.Expression, scope.expression))
     )
@@ -295,7 +295,8 @@ def _source_alias(node: exp.Expression) -> tuple[str, str | None] | None:
 
 def _explicit_source_aliases(query: exp.Query | None) -> dict[tuple[str, str], str | None]:
     aliases: dict[tuple[str, str], str | None] = {}
-    for scope in traverse_scope(query) if query is not None else []:
+    walked = _expression_for_scope_walk(query) if query is not None else None
+    for scope in traverse_scope(walked) if walked is not None else []:
         if not (scope.is_cte or scope.is_root):
             continue
         parent = scope.expression.parent
@@ -520,7 +521,7 @@ def _set_operation_models_read_count(
 
 def _rendered_query_sql(expression: exp.Query, dialect: str) -> dict[str, str]:
     sql_by_name: dict[str, str] = {}
-    for scope in traverse_scope(expression):
+    for scope in traverse_scope(_expression_for_scope_walk(expression)):
         parent = scope.expression.parent
         included = scope.is_cte or scope.is_root
         name = FINAL_QUERY

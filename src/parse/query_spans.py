@@ -65,7 +65,7 @@ def _expand_query_span(lines: list[str], start: int, end: int) -> tuple[int, int
     return start, end
 
 
-def _expression_for_scope_walk(expression: exp.Expression) -> exp.Expression:
+def _expression_for_scope_walk(expression: exp.Query) -> exp.Query:
     prepared = expression.copy()
     for cte in prepared.find_all(exp.CTE):
         if isinstance(cte.this, MacroFunc):

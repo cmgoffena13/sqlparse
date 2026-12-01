@@ -1,3 +1,4 @@
+import logging
 import shutil
 from pathlib import Path
 from typing import cast
@@ -9,16 +10,21 @@ from sqlglot.lineage import lineage
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope
 from sqlmesh.core.context import Context
+from sqlmesh.core.dialect import parse as parse_sql
 
 from src.db import ProjectDB
 from src.parse.column_lineage import (
     ExtractedColumnReference,
     _append_reference,
+    _ast_missing_types,
     _emit_root_lineage_refs,
+    _explicit_source_aliases,
     _lineage_node_qn,
     _projection_from_table,
     _qualified_name,
+    _qualify_query,
     _ref_kind,
+    _rendered_query_sql,
     _select_projections,
     extract_model_column_references,
     extract_model_columns,
@@ -32,6 +38,7 @@ from src.processor import ProjectProcessor
 from src.sqlparse_mcp.model import get_model
 from tests.conftest import FIXTURE_PROJECT
 
+MACRO_CTE_QUERY = Path(__file__).resolve().parent / "fixtures" / "macro_cte_query.sql"
 UNION_CTE_MODEL = Path(__file__).resolve().parent / "fixtures" / "union_cte_model.sql"
 UNION_FROM_CTE_MODEL = Path(__file__).resolve().parent / "fixtures" / "union_from_cte_model.sql"
 BIGQUERY_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "bigquery_project"
@@ -216,6 +223,24 @@ def test_unnest_source_is_not_a_synthetic_query_name() -> None:
         column["from_table"] is not None and column["from_table"].startswith("$_")
         for column in columns
     )
+
+
+def test_macro_func_cte_lineage_walk_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
+    sql = MACRO_CTE_QUERY.read_text(encoding="utf-8").split(";", 1)[1]
+    query = next(
+        expression
+        for expression in parse_sql(sql, default_dialect="duckdb")
+        if isinstance(expression, exp.Query)
+    )
+    with caplog.at_level(logging.WARNING, logger="sqlglot"):
+        aliases = _explicit_source_aliases(query)
+        rendered = _rendered_query_sql(query, "duckdb")
+        qualified = _qualify_query(query, "duckdb", None)
+        _ast_missing_types(qualified)
+        list(traverse_scope(qualified))
+    assert not any("Cannot traverse scope" in message for message in caplog.messages)
+    assert aliases[("$", "classified")] is None
+    assert "$" in rendered
 
 
 def test_extract_tolerates_unknown_table_qualified_columns() -> None:
