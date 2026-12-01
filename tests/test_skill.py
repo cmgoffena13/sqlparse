@@ -27,7 +27,7 @@ def test_frontmatter_description_parses() -> None:
     parsed = yaml.safe_load(frontmatter.removeprefix("---\n"))
     assert parsed == {"name": "sqlparse", "description": DESCRIPTION}
     assert body.lstrip("\n").startswith("# IMPORTANT RULES")
-    assert "AmbiguousOrInvalidColumn" in body
+    assert "stats://sqlparse/sessions" in body
 
 
 def test_sync_skips_skill_when_hash_matches(
