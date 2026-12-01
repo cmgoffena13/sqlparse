@@ -10,6 +10,8 @@
 
 SQLParse is a SQLMesh project indexer that gives agents fast, accurate, and compact context while reducing token usage. It parses your SQLMesh project and stores those relationships in a local SQLite database.
 
+> Recommendation: Enable SQLMesh's ``AmbiguousOrInvalidColumn`` linter rule to to get qualified column names / proper data types.
+
 ## Install MCP Server and Skill
 
 1. Put the `sqlparse` binary on your PATH (release asset or `make compile` → `dist/sqlparse`).
