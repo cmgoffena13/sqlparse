@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from typing import TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlglot import exp
+from sqlglot import exp, parse_one
 from sqlglot.errors import SqlglotError
 from sqlglot.lineage import Node
 from sqlglot.optimizer.annotate_types import annotate_types
@@ -120,6 +120,7 @@ def final_query_name(model_name: str) -> str:
 class ExtractedColumn(TypedDict):
     query_name: str
     from_table: str | None
+    from_table_alias: str | None
     name: str
     qualified_name: str
     data_type: str
@@ -208,6 +209,14 @@ def _column_table_alias(expression: exp.Expression) -> str | None:
     return column.table if isinstance(column, exp.Column) and column.table else None
 
 
+def _projection_alias(expression: exp.Expression) -> str | None:
+    alias = _column_table_alias(expression)
+    if alias is None:
+        tables = {column.table for column in expression.find_all(exp.Column) if column.table}
+        alias = tables.pop() if len(tables) == 1 else None
+    return alias
+
+
 def _projection_from_table(
     scope: Scope,
     expression: exp.Expression,
@@ -215,11 +224,12 @@ def _projection_from_table(
     default_catalog: str | None,
     dialect: str,
 ) -> str | None:
-    alias = _column_table_alias(expression)
-    if alias is None:
-        tables = {column.table for column in expression.find_all(exp.Column) if column.table}
-        alias = tables.pop() if len(tables) == 1 else None
-    return _resolved_source(scope, alias, default_catalog=default_catalog, dialect=dialect)
+    return _resolved_source(
+        scope,
+        _projection_alias(expression),
+        default_catalog=default_catalog,
+        dialect=dialect,
+    )
 
 
 def _table_source_name(table: exp.Table, *, default_catalog: str | None, dialect: str) -> str:
@@ -248,6 +258,81 @@ def _resolved_source(
     if table_alias is not None and isinstance(source, Scope) and source.is_cte:
         source_name = stored_query_name(_cte_source_name(source, table_alias))
     return source_name
+
+
+def _strip_jinja(text: str) -> str:
+    stripped = text
+    for opener, closer in (("{{", "}}"), ("{%", "%}")):
+        while opener in stripped:
+            start = stripped.index(opener)
+            end = stripped.index(closer, start)
+            stripped = f"{stripped[:start]}jinja_expr{stripped[end + len(closer) :]}"
+    return stripped
+
+
+def _author_query(model: Model) -> exp.Query | None:
+    query = model.query if hasattr(model, "query") else None
+    author = query if isinstance(query, exp.Query) else None
+    literal = query.this if author is None and isinstance(query, exp.Expression) else None
+    if isinstance(literal, exp.Literal) and isinstance(literal.this, str):
+        parsed = parse_one(_strip_jinja(literal.this), dialect=model.dialect)
+        author = parsed if isinstance(parsed, exp.Query) else None
+    return author
+
+
+def _source_alias(node: exp.Expression) -> tuple[str, str | None] | None:
+    alias = node.args.get("alias")
+    pair = None
+    if isinstance(node, exp.Table):
+        pair = (
+            alias.name if alias is not None else node.name,
+            alias.name if alias is not None else None,
+        )
+    elif alias is not None:
+        pair = (alias.name, alias.name)
+    return pair
+
+
+def _explicit_source_aliases(query: exp.Query | None) -> dict[tuple[str, str], str | None]:
+    aliases: dict[tuple[str, str], str | None] = {}
+    for scope in traverse_scope(query) if query is not None else []:
+        if not (scope.is_cte or scope.is_root):
+            continue
+        parent = scope.expression.parent
+        scope_name = parent.alias_or_name if scope.is_cte and parent is not None else FINAL_QUERY
+        select = scope.expression if isinstance(scope.expression, exp.Select) else None
+        nodes: list[exp.Expression] = []
+        if select is not None and select.args.get("from_") is not None:
+            nodes.append(select.args["from_"].this)
+        if select is not None:
+            nodes.extend(join.this for join in select.args.get("joins") or [])
+        for node in nodes:
+            pair = _source_alias(node)
+            if pair is not None:
+                aliases[(scope_name, pair[0])] = pair[1]
+    return aliases
+
+
+def _stored_table_alias(
+    scope: Scope,
+    qualifier: str | None,
+    explicit: dict[tuple[str, str], str | None],
+) -> str | None:
+    parent = scope.expression.parent
+    scope_name = parent.alias_or_name if scope.is_cte and parent is not None else FINAL_QUERY
+    key = (scope_name, qualifier or "")
+    source = None if qualifier is None else scope.sources.get(qualifier)
+    name = None
+    if isinstance(source, exp.Table):
+        name = source.name
+    if qualifier is not None and isinstance(source, Scope) and source.is_cte:
+        name = _cte_source_name(source, qualifier)
+    alias = None if qualifier is None else qualifier
+    if qualifier is not None and key in explicit:
+        alias = explicit[key]
+    elif name is not None and qualifier == name:
+        alias = None
+    return alias
 
 
 def _qualified_name(query_name: str, from_table: str | None, name: str, dialect: str) -> str:
@@ -307,6 +392,7 @@ def _columns_from_types(model: Model) -> list[ExtractedColumn]:
             {
                 "query_name": query_name,
                 "from_table": None,
+                "from_table_alias": None,
                 "name": name,
                 "qualified_name": _qualified_name(query_name, None, name, dialect),
                 "data_type": type_sql,
@@ -325,8 +411,10 @@ def _columns_from_query(
     dialect: str,
     *,
     default_catalog: str | None,
+    source_query: exp.Query | None = None,
     scopes: list[Scope] | None = None,
 ) -> list[ExtractedColumn]:
+    explicit = _explicit_source_aliases(source_query)
     columns: list[ExtractedColumn] = []
     for scope in scopes if scopes is not None else traverse_scope(qualified):
         if not (scope.is_cte or scope.is_root):
@@ -339,14 +427,20 @@ def _columns_from_query(
         )
         for expression in _select_projections(cast(exp.Expression, scope.expression)):
             name = expression.alias_or_name
-            from_table = _projection_from_table(
-                scope, expression, default_catalog=default_catalog, dialect=dialect
+            qualifier = _projection_alias(expression)
+            from_table_alias = _stored_table_alias(scope, qualifier, explicit)
+            from_table = _resolved_source(
+                scope,
+                qualifier,
+                default_catalog=default_catalog,
+                dialect=dialect,
             )
             line_start, line_end = _line_span(expression)
             columns.append(
                 {
                     "query_name": query_name,
                     "from_table": from_table,
+                    "from_table_alias": from_table_alias,
                     "name": name,
                     "qualified_name": _qualified_name(query_name, from_table, name, dialect),
                     "data_type": cast(exp.DataType, expression.type).sql(dialect=dialect),
@@ -363,6 +457,7 @@ def _columns_from_query(
             dialect,
             model_name=model_name,
             default_catalog=default_catalog,
+            explicit=explicit,
         ):
             if clause_column["qualified_name"] not in seen:
                 columns.append(clause_column)
@@ -534,6 +629,7 @@ def extract_model_columns(
             prepared_query.qualified,
             prepared_query.dialect,
             default_catalog=prepared_query.default_catalog,
+            source_query=_author_query(prepared_query.model),
             scopes=scopes,
         )
     )
@@ -760,6 +856,7 @@ def _columns_from_clauses(
     *,
     model_name: str,
     default_catalog: str | None,
+    explicit: dict[tuple[str, str], str | None],
 ) -> list[ExtractedColumn]:
     columns: list[ExtractedColumn] = []
     for _kind, node in _clause_nodes(cast(exp.Select, scope.expression)):
@@ -778,6 +875,9 @@ def _columns_from_clauses(
                     {
                         "query_name": query_base,
                         "from_table": from_table,
+                        "from_table_alias": _stored_table_alias(
+                            scope, column.table or None, explicit
+                        ),
                         "name": column.name,
                         "qualified_name": _qualified_name(
                             query_base, from_table, column.name, dialect

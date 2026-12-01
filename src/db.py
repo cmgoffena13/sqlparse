@@ -409,6 +409,7 @@ class ProjectDB:
                 columns.query_id,
                 columns.model_id,
                 columns.from_table,
+                columns.from_table_alias,
                 columns.name,
                 columns.column_name,
                 columns.qualified_name,
@@ -982,13 +983,14 @@ class ProjectDB:
             self.connection.executemany(
                 """
                 INSERT OR REPLACE INTO columns (
-                    id, file_id, query_id, model_id, from_table, name, column_name,
-                    qualified_name, data_type, nullable, unique_constraint, line_start,
-                    line_end, context, description, is_select, snapshot_hash
+                    id, file_id, query_id, model_id, from_table, from_table_alias, name,
+                    column_name, qualified_name, data_type, nullable, unique_constraint,
+                    line_start, line_end, context, description, is_select, snapshot_hash
                 ) VALUES (
-                    :id, :file_id, :query_id, :model_id, :from_table, :name, :column_name,
-                    :qualified_name, :data_type, :nullable, :unique_constraint, :line_start,
-                    :line_end, :context, :description, :is_select, :snapshot_hash
+                    :id, :file_id, :query_id, :model_id, :from_table, :from_table_alias,
+                    :name, :column_name, :qualified_name, :data_type, :nullable,
+                    :unique_constraint, :line_start, :line_end, :context, :description,
+                    :is_select, :snapshot_hash
                 )
                 """,
                 batches["columns"],

@@ -975,6 +975,7 @@ class SQLMeshParser:
                             row["query_id"],
                             row["query_name"],
                             row["from_table"],
+                            row["from_table_alias"],
                             name,
                             row["column_name"],
                             row["qualified_name"],
@@ -996,6 +997,7 @@ class SQLMeshParser:
                             "query_id": row["query_id"],
                             "model_id": model_id,
                             "from_table": row["from_table"],
+                            "from_table_alias": row["from_table_alias"],
                             "name": name,
                             "column_name": row["column_name"],
                             "qualified_name": row["qualified_name"],
@@ -1166,6 +1168,7 @@ class SQLMeshParser:
         for column in columns:
             query_name = column["query_name"]
             from_table = column["from_table"]
+            from_table_alias = column["from_table_alias"]
             name = column["name"]
             column_name = column_label(from_table, name, model.dialect)
             qualified_name = column["qualified_name"]
@@ -1191,6 +1194,7 @@ class SQLMeshParser:
                     query_id,
                     query_name,
                     from_table,
+                    from_table_alias,
                     name,
                     column_name,
                     qualified_name,
@@ -1215,6 +1219,7 @@ class SQLMeshParser:
                         "query_id": query_id,
                         "model_id": model_id,
                         "from_table": from_table,
+                        "from_table_alias": from_table_alias,
                         "name": name,
                         "column_name": column_name,
                         "qualified_name": qualified_name,
@@ -1240,6 +1245,7 @@ class SQLMeshParser:
                             "query_id": query_id,
                             "model_id": model_id,
                             "from_table": from_table,
+                            "from_table_alias": from_table_alias,
                             "name": name,
                             "column_name": column_name,
                             "qualified_name": qualified_name,

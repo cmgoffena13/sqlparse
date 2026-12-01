@@ -336,17 +336,103 @@ def test_column_relations_dependents_keep_selected_anonymous_id() -> None:
     )
 
 
-def test_column_relations_unknown_alias_is_missing_column() -> None:
+def test_column_relations_alias_resolves_to_source_column() -> None:
     db = ProjectDB(AMBIGUOUS_OUTPUT_FIXTURE)
     try:
         ProjectProcessor(db, AMBIGUOUS_OUTPUT_FIXTURE).process(full=True)
         alias = get_column_relations(db, "app.events", "$", "mi.anonymous_id", "dependents")
+        alias_dependencies = get_column_relations(
+            db, "app.events", "$", "mi.anonymous_id", "dependencies"
+        )
         cte = get_column_relations(
             db, "app.events", "$", "missing_accounts.anonymous_id", "dependents"
         )
-        selected = get_column_relations(db, "app.events", "$", "account_id", "dependents")
+        cte_dependencies = get_column_relations(
+            db, "app.events", "$", "missing_accounts.anonymous_id", "dependencies"
+        )
+        table_alias = get_column_relations(db, "app.events", "$", "a.anonymous_id", "dependents")
+        selected = get_column_relations(
+            db, "app.events", "$", "ext_src.events.anonymous_id", "dependents"
+        )
+        lookup = get_column_relations(
+            db, "app.events", "$missing_accounts", "s.anonymous_id", "dependencies"
+        )
+        lookup_source = get_column_relations(
+            db, "app.events", "$missing_accounts", "users.id_lookup.anonymous_id", "dependencies"
+        )
+        account = get_column_relations(db, "app.events", "$", "account_id", "dependents")
     finally:
         db.close()
-    assert alias == "No column found."
-    assert cte == "No relations."
-    assert selected == "No relations."
+    assert alias == cte == "No relations."
+    assert alias_dependencies == cte_dependencies
+    assert "ext_src.events/$EXTERNAL/anonymous_id" in alias_dependencies
+    assert table_alias == selected
+    assert lookup == lookup_source
+    assert account == "No relations."
+
+
+def test_column_from_table_alias_is_stored() -> None:
+    db = ProjectDB(AMBIGUOUS_OUTPUT_FIXTURE)
+    try:
+        ProjectProcessor(db, AMBIGUOUS_OUTPUT_FIXTURE).process(full=True)
+        rows = db.connection.execute(
+            """
+            SELECT
+                queries.name AS query_name,
+                columns.name,
+                columns.column_name,
+                columns.from_table_alias,
+                columns.is_select
+            FROM columns
+            INNER JOIN models ON models.id = columns.model_id
+            INNER JOIN queries ON queries.id = columns.query_id
+            WHERE models.qualified_name LIKE '%app.events'
+            """
+        ).fetchall()
+    finally:
+        db.close()
+    stored = {
+        (row["query_name"], row["column_name"], row["is_select"]): row["from_table_alias"]
+        for row in rows
+    }
+    assert stored[("$", "$missing_accounts.anonymous_id", 0)] == "mi"
+    assert stored[("$", "memory.ext_src.events.anonymous_id", 1)] == "a"
+    assert stored[("$missing_accounts", "memory.users.id_lookup.anonymous_id", 0)] == "s"
+    assert stored[("$", "account_id", 1)] is None
+
+
+def test_column_from_table_alias_skips_source_names() -> None:
+    db = ProjectDB(FIXTURE_PROJECT)
+    try:
+        ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
+        rows = db.connection.execute(
+            """
+            SELECT
+                models.qualified_name AS model_name,
+                queries.name AS query_name,
+                columns.from_table,
+                columns.from_table_alias
+            FROM columns
+            INNER JOIN models ON models.id = columns.model_id
+            INNER JOIN queries ON queries.id = columns.query_id
+            """
+        ).fetchall()
+    finally:
+        db.close()
+    grouped: dict[tuple[str, str, str | None], set[str | None]] = {}
+    for row in rows:
+        key = (str(row["model_name"]), str(row["query_name"]), row["from_table"])
+        grouped.setdefault(key, set()).add(row["from_table_alias"])
+    customers = CUSTOMERS_FQN
+    orders = memory_fqn("sushi.orders")
+    raw_orders = memory_fqn("raw.orders")
+    status = memory_fqn("sushi.customer_status")
+    customer_orders = memory_fqn("sushi.customer_orders")
+    assert grouped[(customers, "$cte", RAW_CUSTOMERS_FQN)] == {"s"}
+    assert grouped[(customers, "$cte", raw_orders)] == {"o"}
+    assert grouped[(customers, "$", "$cte")] == {None}
+    assert grouped[(orders, "$", raw_orders)] == {"orders"}
+    assert grouped[(orders, "$", customers)] == {"customers"}
+    assert grouped[(customer_orders, "$", orders)] == {"orders"}
+    assert grouped[(status, "$base", RAW_CUSTOMERS_FQN)] == {None}
+    assert grouped[(status, "$", "$filtered")] == {None}

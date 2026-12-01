@@ -34,6 +34,7 @@ SELECT
     columns.id,
     columns.name,
     columns.column_name,
+    columns.from_table_alias,
     project_gateways.catalog_name,
     project_gateways.dialect
 FROM columns
@@ -139,6 +140,7 @@ def resolve_column_ids(
     rows = list(db.connection.execute(_COLUMN_RESOLVE_SQL, (model_qualified_name, query_relative)))
     labels = {key}
     names = {key}
+    aliases: set[tuple[str, str]] = set()
     if rows:
         catalog = rows[0]["catalog_name"]
         dialect = rows[0]["dialect"]
@@ -150,6 +152,7 @@ def resolve_column_ids(
             left, _, right = candidate.rpartition(".")
             if "." not in left and not left.startswith(FINAL_QUERY):
                 labels.add(normalized_column_name(f"{FINAL_QUERY}{left}.{right}", catalog, dialect))
+                aliases.add((left, right))
             table = left
             if left and not left.startswith("$"):
                 table = normalized_model_name(left, catalog, dialect)
@@ -159,5 +162,10 @@ def resolve_column_ids(
     return [
         int(row["id"])
         for row in rows
-        if str(row["column_name"]) in labels or str(row["name"]) in names
+        if str(row["column_name"]) in labels
+        or str(row["name"]) in names
+        or (
+            row["from_table_alias"] is not None
+            and (str(row["from_table_alias"]), str(row["name"])) in aliases
+        )
     ]

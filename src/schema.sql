@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS columns (
     query_id            INTEGER NOT NULL REFERENCES queries(id),
     model_id            INTEGER NOT NULL REFERENCES models(id),
     from_table          TEXT NULL,
+    from_table_alias    TEXT NULL,
     name                TEXT NOT NULL,
     column_name         TEXT NOT NULL,
     qualified_name      TEXT NOT NULL,

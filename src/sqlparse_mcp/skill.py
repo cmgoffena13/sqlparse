@@ -33,6 +33,14 @@ _SKILL_BODY = """\
  - EXTERNAL models have an $EXTERNAL placeholder value for query text.
  - Ex. ``$``, ``$cte_name``, or ``$CONFIG``.
 
+## Column
+ - A bare name works on any query when it is unique, or lists every match found.
+    - Ex. ``customer_id``
+ - If the source is a CTE, prepend its name or alias.
+    - Ex. ``$cte_name.customer_id`` or ``m.customer_id``
+ - If the source is a table, prepend the table's qualified name or alias.
+    - Ex. ``catalog.schema.table.customer_id`` or ``t.customer_id``
+
 # INSTRUCTIONS
 
 The information that is provided to you will determine the tool you should use.

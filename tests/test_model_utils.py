@@ -190,6 +190,35 @@ def test_resolve_column_ids_accepts_cte_without_dollar() -> None:
     assert len(with_dollar) == 1
 
 
+def test_resolve_column_ids_accepts_query_and_table_aliases() -> None:
+    db = ProjectDB(FIXTURE_PROJECT)
+    try:
+        ProjectProcessor(db, FIXTURE_PROJECT).process(full=True)
+        customers = memory_fqn("sushi.customers")
+        orders = memory_fqn("sushi.customer_orders")
+        by_alias = resolve_column_ids(db, customers, "$cte", "s.customer_id")
+        by_source = resolve_column_ids(
+            db, customers, "$cte", f"{memory_fqn('raw.customers')}.customer_id"
+        )
+        other_alias = resolve_column_ids(db, customers, "$cte", "o.customer_id")
+        query_name = resolve_column_ids(db, customers, "$", "cte.customer_id")
+        source_name = resolve_column_ids(db, orders, "$", "orders.customer_id")
+        by_table = resolve_column_ids(db, orders, "$", f"{memory_fqn('sushi.orders')}.customer_id")
+        bare_table = resolve_column_ids(
+            db, memory_fqn("sushi.customer_status"), "$base", "customers.id"
+        )
+    finally:
+        db.close()
+    assert by_alias == by_source
+    assert len(by_alias) == 1
+    assert other_alias != by_alias
+    assert len(other_alias) == 1
+    assert len(query_name) == 1
+    assert source_name == by_table
+    assert len(source_name) == 1
+    assert bare_table == []
+
+
 def test_resolve_column_ids_accepts_get_query_model_qualified_names() -> None:
     root = Path(__file__).resolve().parent / "fixtures" / "shop_column_project"
     db = ProjectDB(root)
