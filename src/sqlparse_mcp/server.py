@@ -114,7 +114,7 @@ def search(
 ) -> str:
     """
     FTS model, query, and column names. Results are ordered #1, #2, #3... by relevance.
-    Full result format is: data_model/query/column.
+    Full result format is: model/query/column.
 
     Narrow with one distinctive word; Widen with extra space-separated words (OR).
 
@@ -237,10 +237,10 @@ def get_signal(ctx: Context, file_path: str, signal: str, include_model_refs: bo
 
 
 @mcp.tool()
-def get_materialization(
+def get_custom_materialization(
     ctx: Context, file_path: str, materialization: str, include_model_refs: bool = False
 ) -> str:
-    """Return a materialization's definition."""
+    """Return a custom materialization's definition."""
     return _processor(ctx).run_query(
         lambda db: run_get_materialization(db, file_path, materialization, include_model_refs)
     )
@@ -276,8 +276,6 @@ def get_column_relations(
 ) -> str:
     """
     Return column relations for ``model/query/column``.
-
-    ``query`` defaults to ``$`` if not provided.
 
     Excludes test files from dependents by default; set ``include_tests`` to include them.
 

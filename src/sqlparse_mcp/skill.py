@@ -8,14 +8,15 @@ DESCRIPTION = "Use when navigating SQLMesh projects: models, queries, columns, a
 
 _SKILL_BODY = """\
 # IMPORTANT RULES
- - ALWAYS use sqlparse tools to read queries, audits, signals, materializations, macros, and tests.
- - NEVER use ``read`` or ``grep .`` on a SQL file or directory.
+ - ALWAYS use sqlparse tools to read queries, audits, signals,
+   custom materializations, macros, and tests.
+ - NEVER use ``read`` or ``grep .`` on a SQL/YAML file or directory.
  - Only ``include_tests`` when making changes to the codebase. 
  - DO NOT ``include_tests`` when investigating unless explicitly asked.
  - If ``workspace://sqlparse/root`` does not match the project, STOP IMMEDIATELY.
     - Inform the user to restart the sqlparse MCP server.
 
-# TOOL INPUT RULES
+# TOOL INPUT INFORMATION
 
 ## Catalog
  - Omitting the catalog name from tool calls, data model names, or column names
@@ -28,10 +29,12 @@ _SKILL_BODY = """\
 
 ## Query
  - Query names are prefixed with ``$``. 
- - A single ``$`` is the final output query of the model.
+    - Ex. ``$cte_name``
  - Model Config is treated as a query and called ``$CONFIG``.
- - EXTERNAL models have an $EXTERNAL placeholder value for query text.
- - Ex. ``$``, ``$cte_name``, or ``$CONFIG``.
+    - Ex. ``$CONFIG``
+ - A single ``$`` is the final output query of the model.
+    - Ex. ``$``
+ - Omitting the query name from tool calls implies the final output query of the model.
 
 ## Column
  - A bare name works on any query when it is unique, or lists every match found.
@@ -41,32 +44,35 @@ _SKILL_BODY = """\
  - If the source is a table, prepend the table's qualified name or alias.
     - Ex. ``catalog.schema.table.customer_id`` or ``t.customer_id``
 
-# INSTRUCTIONS
+# MODEL/QUERY/COLUMN INSTRUCTIONS
+
+Use these instructions when the focus is on a model/query/column.
+Default to these instructions when uncertain.
 
 The information that is provided to you will determine the tool you should use.
 
 ## You are given the file name or model name.
-1. Use ``get_model`` to read the model's SQL tree and macro/audit/signal/materialization refs.
+1. Use ``get_model`` to read the model's SQL tree and audit/signal/materialization/macro/test refs.
 2. Use ``get_query`` to read a query's definition.
-3. Use ``get_query_schema`` to read a query's output schema.
+3. Use ``get_query_schema`` to read a query's output schema (Optional).
 
 ## You are given the file name or model name and a query name.
 1. Use ``get_query`` to read the query's definition.
-2. Use ``get_query_schema`` to read the query's output schema.
+2. Use ``get_query_schema`` to read a query's output schema (Optional).
 
 ## You are given a file name and line numbers from ``grep`` or a ``code selection`` in Cursor.
-1. Use ``get_span_at_lines`` to read the query/audit/signal/materialization/macro/test span.
+1. Use ``get_span_at_lines`` to read the query.
+2. Use ``get_query_schema`` to read a query's output schema (Optional).
 
 ## You are NOT given a file name, model name, or query name.
 1. Investigate the project using ``list_catalogs``, ``list_schemas``, ``list_models``, and keywords
-2. Use ``get_model`` to read the model's SQL tree and macro/audit/signal/materialization refs.
+2. Use ``get_model`` to read the model's SQL tree and audit/signal/materialization/macro/test refs.
 3. Use ``get_query`` to read a query's definition.
-4. Use ``get_query_schema`` to read a query's output schema.
+4. Use ``get_query_schema`` to read a query's output schema (Optional).
 
 ### Investigate the project using keywords
-
 #### ``glob``
- - Use when the clue is a path or a file name.
+ - Use when the clue is a path or a reference to a file name.
 
 #### ``grep``
  - Use when the clue is specific text in file contents.
@@ -75,7 +81,26 @@ The information that is provided to you will determine the tool you should use.
  - Use ``get_column_relations`` for column dependents or dependencies; DO NOT grep for this.
 
 #### ``search``
- - Use when the clue is a reference to a model, query, or column.
+ - Use when the clue is a reference to a model, query, or column name.
+
+# AUDIT/SIGNAL/CUSTOM MATERIALIZATION/MACRO/TEST INSTRUCTIONS
+
+Use these instructions when the focus is on an audit/signal/cusotm materialization/macro/test.
+
+The information that is provided to you will determine the tool you should use.
+
+## You are given an audit, signal, custom materialization, or macro name.
+1. Use ``get_{audit,signal,custom_materialization,macro}`` to read the element's definition.
+
+## You are given a test name with a file name.
+1. Use ``get_test`` to read the test's definition.
+
+## You are given a test name without a file name.
+1. Use ``grep`` to find the file name.
+2. Use ``get_test`` to read the test's definition.
+
+## You are given a file name and line numbers from ``grep`` or a ``code selection`` in Cursor.
+1. Use ``get_span_at_lines`` to read the audit/signal/custom materialization/macro/test span.
 
 # RESOURCES
 
@@ -86,6 +111,7 @@ The information that is provided to you will determine the tool you should use.
  - Only use when the question is about sqlparse sessions, cost, or decision quality.
 
 # RECOMMENDATIONS
+
  - Enable SQLMesh's ``AmbiguousOrInvalidColumn`` linter rule to to get proper column names / types.
 """
 

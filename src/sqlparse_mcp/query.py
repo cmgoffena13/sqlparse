@@ -19,7 +19,8 @@ from src.sqlparse_mcp.model_utils import (
 )
 
 _CONFIG_QUERY = "$CONFIG"
-_EXTERNAL_QUERY = "$EXTERNAL"
+_NO_EXTERNAL_CONFIG = "External models have no config, just an output schema"
+_NO_EXTERNAL_QUERY = "External models have no queries, just an output schema"
 
 _MODEL_SQL = """
 SELECT
@@ -358,9 +359,10 @@ def get_query(db: ProjectDB, model: str, query: str | None, render: bool = False
             shown = omit_default_catalog(model_name, default_catalog(db))
             header = f"Model: {shown}" if from_file else f"File: {path}"
             asked = "" if query is None else query.strip()
-            result = _EXTERNAL_QUERY
-            if asked == _CONFIG_QUERY and str(model_row["kind"]) == "EXTERNAL":
-                result = _EXTERNAL_QUERY
+            external = str(model_row["kind"]) == "EXTERNAL"
+            result = "No query found."
+            if external and asked == _CONFIG_QUERY:
+                result = _NO_EXTERNAL_CONFIG
             elif asked == _CONFIG_QUERY:
                 text = (db.root / path).read_text(encoding="utf-8")
                 result = _format_query(
@@ -371,9 +373,9 @@ def get_query(db: ProjectDB, model: str, query: str | None, render: bool = False
                     [],
                     None,
                 )
-            elif str(model_row["kind"]) == "EXTERNAL":
-                result = _format_query(header, [], 1, 1, [], _EXTERNAL_QUERY)
-            else:
+            elif external and asked in {"", FINAL_QUERY}:
+                result = _NO_EXTERNAL_QUERY
+            elif not external:
                 relative = _relative_query(model_name, query)
                 query_row = db.connection.execute(_QUERY_SQL, (model_name, relative)).fetchone()
                 if query_row is None:
@@ -432,13 +434,15 @@ def get_query_schema(db: ProjectDB, model: str, query: str | None) -> str:
                 if str(model_row["kind"]) == "EXTERNAL":
                     if relative == FINAL_QUERY:
                         columns = _select_columns(db, model_name, relative)
+                    else:
+                        result = _NO_EXTERNAL_QUERY
                 else:
                     query_row = db.connection.execute(_QUERY_SQL, (model_name, relative)).fetchone()
                     if query_row is None:
                         result = "No query found."
                     else:
                         columns = _select_columns(db, model_name, relative)
-                if result != "No query found.":
+                if result not in {"No query found.", _NO_EXTERNAL_QUERY}:
                     catalog = default_catalog(db)
                     qualifier = omit_default_catalog(model_name, catalog)
                     if relative != FINAL_QUERY:

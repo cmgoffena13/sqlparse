@@ -48,7 +48,7 @@ async def _print_tools() -> None:
         )
         _print_section(
             "MODELS",
-            _body(await client.call_tool("list_models", {"schema": "sushi"})),
+            _body(await client.call_tool("list_models", {"schema": "raw"})),
         )
         _print_section(
             "SEARCH",

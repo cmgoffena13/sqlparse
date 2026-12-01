@@ -21,7 +21,7 @@ _ARGUMENT_KEYS = {
     "get_macro": ("file_path", ("macro",)),
     "get_audit": ("file_path", ("audit",)),
     "get_signal": ("file_path", ("signal",)),
-    "get_materialization": ("file_path", ("materialization",)),
+    "get_custom_materialization": ("file_path", ("materialization",)),
 }
 _TRACKED_TOOLS = frozenset(_ARGUMENT_KEYS)
 

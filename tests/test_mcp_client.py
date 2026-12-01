@@ -28,7 +28,7 @@ _TOOLS = {
     "get_macro",
     "get_audit",
     "get_signal",
-    "get_materialization",
+    "get_custom_materialization",
     "get_model_relations",
     "get_column_relations",
 }

@@ -226,7 +226,7 @@ def test_query_named_model_returns_the_config() -> None:
     assert by_name == f"File: models/customers.sql\n\n{config}"
     assert by_file == f"Model: sushi.customers\n\n{config}"
     assert rendered == by_name
-    assert external == "$EXTERNAL"
+    assert external == "External models have no config, just an output schema"
     assert python == (
         "File: models/waiters.py\n"
         "\n"
@@ -241,7 +241,7 @@ def test_query_named_model_returns_the_config() -> None:
     assert "## Output" not in by_name
 
 
-_EXTERNAL_FINAL = "File: external_models.yaml\n\n$EXTERNAL\n"
+_EXTERNAL_FINAL = "External models have no queries, just an output schema"
 
 _EXTERNAL_SCHEMA = "  • raw.customers.customer_id INT\n  • raw.customers.status      TEXT\n"
 
@@ -253,6 +253,11 @@ def test_query_external_model_has_no_query() -> None:
         out = get_query(db, "raw.customers", None)
         rendered = get_query(db, "raw.customers", "$", render=True)
         schema = get_query_schema(db, "raw.customers", None)
+        named_schema = get_query_schema(db, "raw.customers", "$")
+        external_name = get_query_schema(db, "raw.customers", "$EXTERNAL")
+        missing_query = get_query_schema(db, "raw.customers", "$cte")
+        missing_sql = get_query(db, "raw.customers", "$cte")
+        sql_external = get_query_schema(db, "sushi.customers", "$EXTERNAL")
         stored = db.connection.execute(
             """
             SELECT queries.rendered_sql
@@ -267,7 +272,10 @@ def test_query_external_model_has_no_query() -> None:
         db.close()
     assert out == _EXTERNAL_FINAL
     assert rendered == _EXTERNAL_FINAL
-    assert schema == _EXTERNAL_SCHEMA
+    assert schema == named_schema == _EXTERNAL_SCHEMA
+    assert external_name == missing_query == _EXTERNAL_FINAL
+    assert missing_sql == "No query found."
+    assert sql_external == "No query found."
     assert stored["rendered_sql"] is None
 
 

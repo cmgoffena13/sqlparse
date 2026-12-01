@@ -140,12 +140,12 @@ def _relation_text(
     catalog: str | None = None,
 ) -> str:
     shown = omit_default_catalog(model_name, catalog)
-    text = path_label(shown, "$EXTERNAL", column)
-    if kind != "EXTERNAL":
-        text = (
-            f"{path_label(shown, _relative_query(model_name, query_name), column)}"
-            f"{_use_label(ref_kinds, reads_models=reads_models)}"
-        )
+    text = (
+        f"{path_label(shown, _relative_query(model_name, query_name), column)}"
+        f"{_use_label(ref_kinds, reads_models=reads_models)}"
+    )
+    if kind == "EXTERNAL":
+        text = f"{text} (EXTERNAL)"
     return text
 
 
@@ -390,7 +390,7 @@ def _dependency_nodes(
                             _relation_text(
                                 source_model_name,
                                 source_model_kind,
-                                "",
+                                FINAL_QUERY,
                                 source_name,
                                 [],
                                 catalog=catalog,

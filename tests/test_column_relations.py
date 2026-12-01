@@ -64,7 +64,7 @@ def test_column_relations_dependencies_groups_by_model_and_query() -> None:
         db.close()
     assert out == (
         f"{CUSTOMERS}/$cte/{RAW_CUSTOMERS}.customer_id (J, S, M)\n"
-        f"└── {RAW_CUSTOMERS}/$EXTERNAL/customer_id\n"
+        f"└── {RAW_CUSTOMERS}/$/customer_id (EXTERNAL)\n"
     )
 
 
@@ -79,9 +79,14 @@ def test_column_relations_marks_external_source_models() -> None:
             "memory.raw.orders.amount_cents",
             "dependencies",
         )
+        final = get_column_relations(db, "raw.customers", "$", "customer_id", "dependents")
+        omitted = get_column_relations(db, "raw.customers", None, "customer_id", "dependents")
+        named = get_column_relations(db, "raw.customers", "$EXTERNAL", "customer_id", "dependents")
     finally:
         db.close()
-    assert f"{RAW_ORDERS}/$EXTERNAL" in out
+    assert final == omitted
+    assert named == "No column found."
+    assert f"{RAW_ORDERS}/$/amount_cents (EXTERNAL)" in out
     assert f"{RAW_ORDERS}\n" not in out
 
 
@@ -192,13 +197,13 @@ def test_column_relations_customer_status_walks_each_query() -> None:
     assert final == (
         f"{CUSTOMER_STATUS}/$filtered/$base.customer_id (A)\n"
         f"└── {CUSTOMER_STATUS}/$base/{RAW_CUSTOMERS}.id (A, M)\n"
-        f"    └── {RAW_CUSTOMERS}/$EXTERNAL/customer_id\n"
+        f"    └── {RAW_CUSTOMERS}/$/customer_id (EXTERNAL)\n"
     )
     assert filtered == (
         f"{CUSTOMER_STATUS}/$base/{RAW_CUSTOMERS}.id (A, M)\n"
-        f"└── {RAW_CUSTOMERS}/$EXTERNAL/customer_id\n"
+        f"└── {RAW_CUSTOMERS}/$/customer_id (EXTERNAL)\n"
     )
-    assert base == (f"{RAW_CUSTOMERS}/$EXTERNAL/customer_id\n")
+    assert base == (f"{RAW_CUSTOMERS}/$/customer_id (EXTERNAL)\n")
 
 
 def test_column_relations_join_column_uses_table_qualified_label() -> None:
@@ -279,15 +284,15 @@ def test_column_relations_accepts_get_query_model_qualified_names() -> None:
         daily = get_column_relations(db, DAILY, "$", "event_date_et", "dependencies")
     finally:
         db.close()
-    expected_event_date = f"{EXT_ORDERS}/$EXTERNAL/event_date\n"
+    expected_event_date = f"{EXT_ORDERS}/$/event_date (EXTERNAL)\n"
     assert bare == expected_event_date
     assert model_qualified == expected_event_date
     assert source_original == expected_event_date
     assert source_aliased == expected_event_date
-    assert customer_id == f"{EXT_ORDERS}/$EXTERNAL/user_id\n"
-    assert order_id == f"{EXT_ORDERS}/$EXTERNAL/id\n"
-    assert f"{EXT_ORDERS}/$EXTERNAL/event_data_article_section" in article
-    assert f"{EXT_ORDERS}/$EXTERNAL/event" in article
+    assert customer_id == f"{EXT_ORDERS}/$/user_id (EXTERNAL)\n"
+    assert order_id == f"{EXT_ORDERS}/$/id (EXTERNAL)\n"
+    assert f"{EXT_ORDERS}/$/event_data_article_section (EXTERNAL)" in article
+    assert f"{EXT_ORDERS}/$/event (EXTERNAL)" in article
     assert external_bare == external_qualified
     assert external_bare == (
         f"{ORDERS_CLEAN}/$/{EXT_ORDERS}.event_date (W, M)\n"
@@ -296,7 +301,7 @@ def test_column_relations_accepts_get_query_model_qualified_names() -> None:
     )
     assert daily == (
         f"{ORDERS_CLEAN}/$/{EXT_ORDERS}.event_date_et (A, M)\n"
-        f"└── {EXT_ORDERS}/$EXTERNAL/event_date\n"
+        f"└── {EXT_ORDERS}/$/event_date (EXTERNAL)\n"
     )
 
 
@@ -365,7 +370,7 @@ def test_column_relations_alias_resolves_to_source_column() -> None:
         db.close()
     assert alias == cte == "No relations."
     assert alias_dependencies == cte_dependencies
-    assert "ext_src.events/$EXTERNAL/anonymous_id" in alias_dependencies
+    assert "ext_src.events/$/anonymous_id (EXTERNAL)" in alias_dependencies
     assert table_alias == selected
     assert lookup == lookup_source
     assert account == "No relations."

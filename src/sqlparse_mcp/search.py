@@ -61,16 +61,15 @@ def search(
             for row in rows:
                 model_name = omit_default_catalog(str(row["model_name"]), catalog)
                 query_name = str(row["query_name"])
-                if str(row["model_kind"]) == "EXTERNAL":
-                    query_name = "$EXTERNAL"
                 column_name = omit_default_catalog(str(row["column_name"]), catalog)
+                external = " (EXTERNAL)" if str(row["model_kind"]) == "EXTERNAL" else ""
                 candidates = (
-                    ("models", search_models, path_label(model_name)),
-                    ("queries", search_queries, path_label(model_name, query_name)),
+                    ("models", search_models, f"{path_label(model_name)}{external}"),
+                    ("queries", search_queries, f"{path_label(model_name, query_name)}{external}"),
                     (
                         "columns",
                         search_columns,
-                        path_label(model_name, query_name, column_name),
+                        f"{path_label(model_name, query_name, column_name)}{external}",
                     ),
                 )
                 for section, included, label in candidates:
