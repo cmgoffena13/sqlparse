@@ -58,7 +58,7 @@ def test_column_relations_external_model_has_no_dependencies() -> None:
         dependents = get_column_relations(db, "raw.customers", "$", "customer_id", "dependents")
     finally:
         db.close()
-    assert dependencies == "External models have no dependencies, they are the first layer"
+    assert dependencies == ("External model columns have no dependencies, they are the first layer")
     assert missing == "No column found."
     assert "sushi.customers" in dependents
 
