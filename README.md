@@ -14,8 +14,21 @@ SQLParse is a SQLMesh project indexer that gives agents fast, accurate, and comp
 
 ## Install MCP Server and Skill
 
-1. Put the `sqlparse` binary on your PATH (release asset or `make compile` → `dist/sqlparse`).
-2. `sqlparse install`
+macOS / Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cmgoffena13/sqlparse/main/install.sh | sh
+sqlparse install
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/cmgoffena13/sqlparse/main/install.ps1 | iex
+sqlparse install
+```
+
+Installs (and overwrites) `~/.local/bin/sqlparse` on macOS/Linux, or `%LOCALAPPDATA%\sqlparse\sqlparse.exe` on Windows. From source: `make compile` → `dist/sqlparse`.
 
 > Note: The SQLMesh project must match the binary Python version, 3.12, or issues could occur during 3rd party package imports to initialize the config.
 
