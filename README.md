@@ -30,6 +30,8 @@ sqlparse install
 
 Installs (and overwrites) `~/.local/bin/sqlparse` on macOS/Linux, or `%LOCALAPPDATA%\sqlparse\sqlparse.exe` on Windows. From source: `make compile` → `dist/sqlparse`.
 
+Run `sqlparse init` in your project directory to fully index the project. This greatly speeds up initial MCP server state time.
+
 > Note: The SQLMesh project must match the binary Python version, 3.12, or issues could occur during 3rd party package imports to initialize the config.
 
 ## Tools
