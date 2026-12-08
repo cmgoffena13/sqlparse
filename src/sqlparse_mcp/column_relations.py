@@ -341,9 +341,16 @@ def _dependency_nodes(
     catalog = default_catalog(db)
     pending = list(column_ids)
     owned: dict[int, list[tuple[str, list]]] = {}
+    leaf_labels: dict[int, str] = {}
     result: list[tuple[str, list]] = []
     first = True
     while pending:
+        fetched = _fetch_dependencies(db, pending)
+        if not first:
+            referenced = {row[0] for row in fetched}
+            for source_id in pending:
+                if source_id not in referenced:
+                    owned[source_id].append((leaf_labels[source_id], []))
         grouped: OrderedDict[tuple[int, str, str, str, str, int], tuple[list[str], bool]] = (
             OrderedDict()
         )
@@ -360,7 +367,7 @@ def _dependency_nodes(
             source_model_name,
             source_model_kind,
             source_name,
-        ) in _fetch_dependencies(db, pending):
+        ) in fetched:
             column = name
             reads_models = False
             if kind != "EXTERNAL":
@@ -402,6 +409,14 @@ def _dependency_nodes(
                 else:
                     level_children[source_id] = []
                     owned[source_id] = level_children[source_id]
+                    leaf_labels[source_id] = _relation_text(
+                        source_model_name,
+                        source_model_kind,
+                        FINAL_QUERY,
+                        source_name,
+                        [],
+                        catalog=catalog,
+                    )
                     next_ids.append(source_id)
             node = (
                 _relation_text(

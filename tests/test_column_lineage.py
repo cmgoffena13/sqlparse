@@ -20,6 +20,7 @@ from src.parse.column_lineage import (
     _emit_root_lineage_refs,
     _explicit_source_aliases,
     _lineage_node_qn,
+    _lineage_source_nodes,
     _projection_from_table,
     _qualified_name,
     _qualify_query,
@@ -432,26 +433,27 @@ def _full_lineage_refs(sql: str) -> list[tuple[object, ...]]:
         )
         kind = _ref_kind(cast(exp.Expression, node.expression))
         for child in node.downstream:
-            source = _lineage_node_qn(
-                model_name,
-                root_scope,
-                child,
-                default_catalog=None,
-                dialect="bigquery",
-            )
-            if source is not None:
-                source_query_name, source_qn = source
-                _append_reference(
-                    refs,
-                    ref_query_name=query_name,
-                    ref_qn=ref_qn,
-                    source_query_name=source_query_name,
-                    source_qn=source_qn,
-                    ref_expression=cast(exp.Expression, node.expression),
-                    source_expression=cast(exp.Expression, child.expression),
+            for source_node in _lineage_source_nodes(child):
+                source = _lineage_node_qn(
+                    model_name,
+                    root_scope,
+                    source_node,
+                    default_catalog=None,
                     dialect="bigquery",
-                    ref_kind=kind,
                 )
+                if source is not None:
+                    source_query_name, source_qn = source
+                    _append_reference(
+                        refs,
+                        ref_query_name=query_name,
+                        ref_qn=ref_qn,
+                        source_query_name=source_query_name,
+                        source_qn=source_qn,
+                        ref_expression=cast(exp.Expression, node.expression),
+                        source_expression=cast(exp.Expression, source_node.expression),
+                        dialect="bigquery",
+                        ref_kind=kind,
+                    )
     return [tuple(sorted(ref.items())) for ref in refs]
 
 

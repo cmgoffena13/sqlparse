@@ -452,17 +452,18 @@ def _columns_from_query(
                 }
             )
         seen = {column["qualified_name"] for column in columns}
-        for clause_column in _columns_from_clauses(
-            query_name,
-            scope,
-            dialect,
-            model_name=model_name,
-            default_catalog=default_catalog,
-            explicit=explicit,
-        ):
-            if clause_column["qualified_name"] not in seen:
-                columns.append(clause_column)
-                seen.add(clause_column["qualified_name"])
+        for branch in _select_scopes(scope):
+            for clause_column in _columns_from_clauses(
+                query_name,
+                branch,
+                dialect,
+                model_name=model_name,
+                default_catalog=default_catalog,
+                explicit=explicit,
+            ):
+                if clause_column["qualified_name"] not in seen:
+                    columns.append(clause_column)
+                    seen.add(clause_column["qualified_name"])
     return columns
 
 
@@ -680,8 +681,8 @@ def _cte_projection_qn(
 
 def _select_projections(expression: exp.Expression) -> list[exp.Expression]:
     current = expression
-    while isinstance(current, exp.Union):
-        current = current.this
+    while isinstance(current, exp.SetOperation):
+        current = current.this.unnest()
     projections: list[exp.Expression] = []
     if isinstance(current, exp.Select):
         projections = list(current.expressions)
@@ -745,6 +746,13 @@ def _set_operation_leaf_selects(expression: exp.Expression) -> list[exp.Select]:
             expression.expression
         )
     return leaves
+
+
+def _select_scopes(scope: Scope) -> list[Scope]:
+    scopes = [scope]
+    if isinstance(scope.expression, exp.SetOperation):
+        scopes = [leaf for branch in scope.union_scopes for leaf in _select_scopes(branch)]
+    return scopes
 
 
 def _query_counts(expression: exp.Expr) -> tuple[int, int, int, int, int, int, int, int, int]:
@@ -936,59 +944,60 @@ def _emit_cte_projection_refs(
     default_catalog: str | None,
 ) -> None:
     ref_query_name = model_query_name(model_name, cte_name)
-    for expression in _select_projections(cast(exp.Expression, scope.expression)):
-        ref_qn = _cte_projection_qn(
-            model_name,
-            cte_name,
-            scope,
-            expression,
-            default_catalog=default_catalog,
-            dialect=dialect,
-        )
-        inner = _unwrap(expression)
-        if isinstance(inner, exp.Column):
-            source = _table_column_qn(
-                scope,
-                inner,
-                model_name=model_name,
+    for branch in _select_scopes(scope):
+        for expression in _select_projections(cast(exp.Expression, branch.expression)):
+            ref_qn = _cte_projection_qn(
+                model_name,
+                cte_name,
+                branch,
+                expression,
                 default_catalog=default_catalog,
                 dialect=dialect,
             )
-            if source is not None:
-                _from_table, source_query_name, source_qn = source
-                _append_reference(
-                    refs,
-                    ref_query_name=ref_query_name,
-                    ref_qn=ref_qn,
-                    source_query_name=source_query_name,
-                    source_qn=source_qn,
-                    ref_expression=expression,
-                    source_expression=expression,
+            inner = _unwrap(expression)
+            if isinstance(inner, exp.Column):
+                source = _table_column_qn(
+                    branch,
+                    inner,
+                    model_name=model_name,
+                    default_catalog=default_catalog,
                     dialect=dialect,
-                    ref_kind=_ref_kind(expression),
                 )
-            continue
-        for column in inner.find_all(exp.Column):
-            source = _table_column_qn(
-                scope,
-                column,
-                model_name=model_name,
-                default_catalog=default_catalog,
-                dialect=dialect,
-            )
-            if source is not None:
-                _from_table, source_query_name, source_qn = source
-                _append_reference(
-                    refs,
-                    ref_query_name=ref_query_name,
-                    ref_qn=ref_qn,
-                    source_query_name=source_query_name,
-                    source_qn=source_qn,
-                    ref_expression=expression,
-                    source_expression=column,
+                if source is not None:
+                    _from_table, source_query_name, source_qn = source
+                    _append_reference(
+                        refs,
+                        ref_query_name=ref_query_name,
+                        ref_qn=ref_qn,
+                        source_query_name=source_query_name,
+                        source_qn=source_qn,
+                        ref_expression=expression,
+                        source_expression=expression,
+                        dialect=dialect,
+                        ref_kind=_ref_kind(expression),
+                    )
+                continue
+            for column in inner.find_all(exp.Column):
+                source = _table_column_qn(
+                    branch,
+                    column,
+                    model_name=model_name,
+                    default_catalog=default_catalog,
                     dialect=dialect,
-                    ref_kind="expression",
                 )
+                if source is not None:
+                    _from_table, source_query_name, source_qn = source
+                    _append_reference(
+                        refs,
+                        ref_query_name=ref_query_name,
+                        ref_qn=ref_qn,
+                        source_query_name=source_query_name,
+                        source_qn=source_qn,
+                        ref_expression=expression,
+                        source_expression=column,
+                        dialect=dialect,
+                        ref_kind="expression",
+                    )
 
 
 def _lineage_node_qn(
@@ -1229,7 +1238,7 @@ def _first_hop_node(
                     upstream=setop,
                     source_name=source_name,
                     reference_node_name=reference_node_name,
-                    expand=False,
+                    expand=True,
                 )
             if created:
                 cache[cache_key] = setop
@@ -1390,6 +1399,14 @@ def _append_pivot_lineage(
             )
 
 
+def _lineage_source_nodes(node: Node) -> list[Node]:
+    label = node.name.rsplit(".", 1)[-1]
+    nodes = [node]
+    if node.downstream and label.isdigit():
+        nodes = [source for child in node.downstream for source in _lineage_source_nodes(child)]
+    return nodes
+
+
 def _emit_root_lineage_refs(
     refs: list[ExtractedColumnReference],
     *,
@@ -1416,26 +1433,27 @@ def _emit_root_lineage_refs(
         )
         kind = _ref_kind(cast(exp.Expression, node.expression))
         for child in node.downstream:
-            source = _lineage_node_qn(
-                model_name,
-                root_scope,
-                child,
-                default_catalog=default_catalog,
-                dialect=dialect,
-            )
-            if source is not None:
-                source_query_name, source_qn = source
-                _append_reference(
-                    refs,
-                    ref_query_name=query_name,
-                    ref_qn=ref_qn,
-                    source_query_name=source_query_name,
-                    source_qn=source_qn,
-                    ref_expression=cast(exp.Expression, node.expression),
-                    source_expression=cast(exp.Expression, child.expression),
+            for source_node in _lineage_source_nodes(child):
+                source = _lineage_node_qn(
+                    model_name,
+                    root_scope,
+                    source_node,
+                    default_catalog=default_catalog,
                     dialect=dialect,
-                    ref_kind=kind,
                 )
+                if source is not None:
+                    source_query_name, source_qn = source
+                    _append_reference(
+                        refs,
+                        ref_query_name=query_name,
+                        ref_qn=ref_qn,
+                        source_query_name=source_query_name,
+                        source_qn=source_qn,
+                        ref_expression=cast(exp.Expression, node.expression),
+                        source_expression=cast(exp.Expression, source_node.expression),
+                        dialect=dialect,
+                        ref_kind=kind,
+                    )
 
 
 def extract_model_column_references(
@@ -1469,14 +1487,15 @@ def extract_model_column_references(
                     dialect=dialect,
                     default_catalog=default_catalog,
                 )
-            _emit_clause_refs(
-                refs,
-                query_base=query_base,
-                scope=scope,
-                dialect=dialect,
-                model_name=model_name,
-                default_catalog=default_catalog,
-            )
+            for branch in _select_scopes(scope):
+                _emit_clause_refs(
+                    refs,
+                    query_base=query_base,
+                    scope=branch,
+                    dialect=dialect,
+                    model_name=model_name,
+                    default_catalog=default_catalog,
+                )
         _emit_root_lineage_refs(
             refs,
             model_name=model_name,
