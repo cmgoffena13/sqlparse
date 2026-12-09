@@ -85,6 +85,7 @@ class SQLMeshParser:
         self._gateway_ids: dict[tuple[str, str], int] = {}
         self._project_defaults: dict[str, str] = {}
         self._query_ids: dict[str, int] = {}
+        self._config_spans: dict[str, tuple[int, int]] = {}
         self._config_roots = [
             (Path(config_path).resolve(), config.project or Path(config_path).name)
             for config_path, config in self.context.configs.items()
@@ -112,6 +113,7 @@ class SQLMeshParser:
         self._gateway_ids = {}
         self._project_defaults = {}
         self._query_ids = {}
+        self._config_spans = {}
 
     def _extract_models(
         self, models: list[Model], *, show_progress: bool = False
@@ -196,6 +198,8 @@ class SQLMeshParser:
             audits_snapshot,
             signals_snapshot,
             materializations_snapshot,
+            files_snapshot=files_snapshot,
+            queries_snapshot=queries_snapshot,
             sync_macros=sync_macros,
             sync_audits=sync_audits,
             sync_signals=sync_signals,
@@ -390,6 +394,8 @@ class SQLMeshParser:
         signals_snapshot: dict[str, SignalSnapshot],
         materializations_snapshot: dict[str, MaterializationSnapshot],
         *,
+        files_snapshot: dict[str, FileSnapshot],
+        queries_snapshot: dict[str, QuerySnapshot],
         sync_macros: bool,
         sync_audits: bool,
         sync_signals: bool,
@@ -400,7 +406,14 @@ class SQLMeshParser:
         for model in extracted_models:
             model_key = model_qualified_name(model)
             query_spans = self._model_query_spans(bundles[model_key])
-            self._sync_model_macros(model, models_snapshot, known_macros, query_spans)
+            self._sync_model_macros(
+                model,
+                models_snapshot,
+                known_macros,
+                query_spans,
+                files_snapshot,
+                queries_snapshot,
+            )
         if sync_macros:
             self.db.delete_macros(macros_snapshot)
         if link_model_ids:
@@ -816,6 +829,7 @@ class SQLMeshParser:
             gateway_id = self._gateway_ids[(project_name, gateway_name)]
             dialect = model.dialect
             config_start_line, config_end_line = model_config_lines(model)
+            self._config_spans[qualified_name] = (config_start_line, config_end_line)
             description = model.description
             is_blueprint = model_is_blueprint(model)
             digest = snapshot_hash(
@@ -887,12 +901,36 @@ class SQLMeshParser:
                 spans.append((query["name"], query["line_start"], query["line_end"]))
         return spans
 
+    def _config_query(self, model_name: str, line_start: int, line_end: int) -> ExtractedQuery:
+        name = "$CONFIG"
+        return {
+            "name": name,
+            "query_name": model_query_name(model_name, name),
+            "line_start": line_start,
+            "line_end": line_end,
+            "line_count": line_end - line_start + 1,
+            "depth": 0,
+            "select_col_count": 0,
+            "select_expr_count": 0,
+            "select_alias_count": 0,
+            "where_condition_count": 0,
+            "join_statement_count": 0,
+            "group_by_col_count": 0,
+            "having_condition_count": 0,
+            "qualify_condition_count": 0,
+            "order_by_col_count": 0,
+            "rendered_sql": None,
+            "models_read_count": 0,
+        }
+
     def _sync_model_macros(
         self,
         model: Model,
         models_snapshot: dict[str, ModelSnapshot],
         known_macros: set[str],
         query_spans: list[tuple[str, int, int]],
+        files_snapshot: dict[str, FileSnapshot],
+        queries_snapshot: dict[str, QuerySnapshot],
     ) -> None:
         model_name = model_qualified_name(model)
         model_id = models_snapshot[model_name]["id"]
@@ -904,6 +942,7 @@ class SQLMeshParser:
         path = model._path
         if path is not None:
             text = read_model_file(str(path))
+        config_start, config_end = self._config_spans[model_name]
         linked: set[tuple[str, int]] = set()
         for macro_name in macro_names:
             for line in macro_call_lines(text, macro_name):
@@ -911,6 +950,22 @@ class SQLMeshParser:
                 if query_name is not None:
                     query_id = self._query_ids[model_query_name(model_name, query_name)]
                     linked.add((macro_name, query_id))
+        config_names: set[str] = set()
+        for macro_name in known_macros:
+            for line in macro_call_lines(text, macro_name):
+                if config_start <= line <= config_end:
+                    config_names.add(macro_name)
+        if config_names:
+            self._sync_queries(
+                model,
+                files_snapshot,
+                models_snapshot,
+                queries_snapshot,
+                [self._config_query(model_name, config_start, config_end)],
+            )
+            config_query_id = self._query_ids[model_query_name(model_name, "$CONFIG")]
+            for macro_name in config_names:
+                linked.add((macro_name, config_query_id))
         for macro_name, query_id in linked:
             self._queue(
                 "model_macros",

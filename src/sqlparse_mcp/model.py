@@ -71,6 +71,7 @@ SELECT
     models_read_count
 FROM queries
 WHERE model_id = ?
+  AND name != '$CONFIG'
 """
 
 
@@ -136,14 +137,20 @@ def _normalize_file_path(path: str, root: Path) -> str:
 _MACROS_SQL = """
 SELECT DISTINCT
     model_macros.macro_name,
-    files.path AS file_path
+    files.path AS file_path,
+    CASE
+        WHEN queries.name = '$CONFIG' THEN queries.name
+        ELSE ''
+    END AS origin
 FROM model_macros
 INNER JOIN macros
     ON macros.name = model_macros.macro_name
 INNER JOIN files
     ON files.id = macros.file_id
+INNER JOIN queries
+    ON queries.id = model_macros.query_id
 WHERE model_macros.model_id = ?
-ORDER BY files.path, model_macros.macro_name
+ORDER BY files.path, model_macros.macro_name, origin
 """
 
 _AUDITS_SQL = """
@@ -321,7 +328,14 @@ def get_model(db: ProjectDB, model: str) -> str:
                 )
             sections.append(["## SQL Tree", "", *tree_lines])
             macros = [
-                (str(row["file_path"]), str(row["macro_name"]))
+                (
+                    str(row["file_path"]),
+                    (
+                        f"{row['macro_name']} ($CONFIG)"
+                        if row["origin"] == "$CONFIG"
+                        else str(row["macro_name"])
+                    ),
+                )
                 for row in db.connection.execute(_MACROS_SQL, (model_id,))
             ]
             audits = [
