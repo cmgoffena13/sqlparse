@@ -42,6 +42,7 @@ from tests.conftest import FIXTURE_PROJECT
 MACRO_CTE_QUERY = Path(__file__).resolve().parent / "fixtures" / "macro_cte_query.sql"
 UNION_CTE_MODEL = Path(__file__).resolve().parent / "fixtures" / "union_cte_model.sql"
 UNION_FROM_CTE_MODEL = Path(__file__).resolve().parent / "fixtures" / "union_from_cte_model.sql"
+UNION_MISMATCHED_NAMES = Path(__file__).resolve().parent / "fixtures" / "union_mismatched_names.sql"
 BIGQUERY_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "bigquery_project"
 DATE_EXPR_JOIN_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "date_expr_join_project"
 
@@ -345,6 +346,32 @@ def test_union_cte_fed_by_cte_syncs_column_lineage(tmp_path: Path) -> None:
         db.close()
     assert "memory.sushi.union_from_cte/$combined/$base.id" in columns
     assert "memory.sushi.union_from_cte/$combined/$base.id" in refs
+
+
+def test_union_arms_with_different_names_use_the_first_output_column(tmp_path: Path) -> None:
+    root = tmp_path / "sushi"
+    shutil.copytree(FIXTURE_PROJECT, root)
+    shutil.copy(UNION_MISMATCHED_NAMES, root / "models" / "email_attribution.sql")
+    db = ProjectDB(root)
+    try:
+        ProjectProcessor(db, root).process(full=True)
+        sources = {
+            str(row["source_column_qualified_name"]).rsplit(".", 1)[-1]
+            for row in db.fetch(
+                """
+                SELECT source_column_qualified_name
+                FROM column_lineage
+                INNER JOIN models
+                    ON models.id = column_lineage.ref_column_model_id
+                WHERE models.qualified_name = 'memory.sushi.email_attribution'
+                  AND column_lineage.ref_column_query_name LIKE '%/$union_attribution'
+                  AND column_lineage.ref_column_qualified_name LIKE '%attribution_date_et'
+                """
+            )
+        }
+    finally:
+        db.close()
+    assert sources == {"attribution_date_et", "attribution_date"}
 
 
 def test_qualify_clause_emits_qualify_lineage_refs() -> None:

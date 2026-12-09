@@ -944,13 +944,16 @@ def _emit_cte_projection_refs(
     default_catalog: str | None,
 ) -> None:
     ref_query_name = model_query_name(model_name, cte_name)
+    output_projections = _select_projections(cast(exp.Expression, scope.expression))
     for branch in _select_scopes(scope):
-        for expression in _select_projections(cast(exp.Expression, branch.expression)):
+        for index, expression in enumerate(
+            _select_projections(cast(exp.Expression, branch.expression))
+        ):
             ref_qn = _cte_projection_qn(
                 model_name,
                 cte_name,
-                branch,
-                expression,
+                scope,
+                output_projections[index],
                 default_catalog=default_catalog,
                 dialect=dialect,
             )
